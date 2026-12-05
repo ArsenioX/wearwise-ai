@@ -19,6 +19,8 @@ export interface AvatarOutfitProps {
   aksesoris: GarmentItem | null;
   siluet: AvatarSilhouette;
   postur: AvatarPosture;
+  customWidthScale?: number;
+  customLengthScale?: number;
   lightingMode: StudioLightingMode;
   autoRotate: boolean;
   resetTrigger: number;
@@ -30,13 +32,13 @@ function createFabricCanvasTexture(
 ): THREE.CanvasTexture | null {
   if (typeof document === "undefined") return null;
   const canvas = document.createElement("canvas");
-  canvas.width = 128;
-  canvas.height = 128;
+  canvas.width = 256;
+  canvas.height = 256;
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
 
   ctx.fillStyle = hex || "#CBD5E1";
-  ctx.fillRect(0, 0, 128, 128);
+  ctx.fillRect(0, 0, 256, 256);
 
   const clean = (hex || "#CBD5E1").replace("#", "");
   const r = parseInt(clean.slice(0, 2) || "cb", 16);
@@ -45,38 +47,46 @@ function createFabricCanvasTexture(
   const isLight = 0.2126 * r + 0.7152 * g + 0.0722 * b > 155;
 
   const linePrimary = isLight
-    ? "rgba(15, 23, 42, 0.22)"
-    : "rgba(248, 250, 252, 0.24)";
+    ? "rgba(15, 23, 42, 0.25)"
+    : "rgba(248, 250, 252, 0.28)";
   const lineSecondary = isLight
-    ? "rgba(15, 81, 50, 0.16)"
-    : "rgba(245, 158, 11, 0.20)";
+    ? "rgba(15, 81, 50, 0.18)"
+    : "rgba(245, 158, 11, 0.24)";
 
   if (motif === "Garis") {
     ctx.fillStyle = linePrimary;
-    for (let x = 0; x < 128; x += 24) {
-      ctx.fillRect(x, 0, 5, 128);
+    for (let x = 0; x < 256; x += 32) {
+      ctx.fillRect(x, 0, 7, 256);
     }
     ctx.fillStyle = lineSecondary;
-    for (let x = 12; x < 128; x += 24) {
-      ctx.fillRect(x, 0, 2, 128);
+    for (let x = 16; x < 256; x += 32) {
+      ctx.fillRect(x, 0, 3, 256);
     }
   } else if (motif === "Kotak-kotak") {
+    ctx.fillStyle = isLight
+      ? "rgba(15, 23, 42, 0.05)"
+      : "rgba(255, 255, 255, 0.05)";
+    for (let y = 0; y < 256; y += 64) {
+      for (let x = 0; x < 256; x += 64) {
+        ctx.fillRect(x, y, 32, 32);
+      }
+    }
     ctx.fillStyle = linePrimary;
-    for (let i = 0; i < 128; i += 32) {
-      ctx.fillRect(i, 0, 5, 128);
-      ctx.fillRect(0, i, 128, 5);
+    for (let i = 0; i < 256; i += 48) {
+      ctx.fillRect(i, 0, 7, 256);
+      ctx.fillRect(0, i, 256, 7);
     }
     ctx.fillStyle = lineSecondary;
-    for (let i = 16; i < 128; i += 32) {
-      ctx.fillRect(i, 0, 2, 128);
-      ctx.fillRect(0, i, 128, 2);
+    for (let i = 24; i < 256; i += 48) {
+      ctx.fillRect(i, 0, 3, 256);
+      ctx.fillRect(0, i, 256, 3);
     }
   } else {
     ctx.fillStyle = isLight
-      ? "rgba(15, 23, 42, 0.035)"
-      : "rgba(255, 255, 255, 0.035)";
-    for (let y = 0; y < 128; y += 8) {
-      ctx.fillRect(0, y, 128, 2);
+      ? "rgba(15, 23, 42, 0.03)"
+      : "rgba(255, 255, 255, 0.03)";
+    for (let y = 0; y < 256; y += 12) {
+      ctx.fillRect(0, y, 256, 2);
     }
   }
 
@@ -140,10 +150,6 @@ function CameraController({
   );
 }
 
-/**
- * Minimalist Fitting Studio Environment:
- * Smooth stage floor, raised fitting podium, and tall thin-framed standing mirror behind the avatar.
- */
 function FittingStudioEnvironment({ isWarm }: { isWarm: boolean }) {
   return (
     <group>
@@ -179,7 +185,6 @@ function FittingStudioEnvironment({ isWarm }: { isWarm: boolean }) {
 
       {/* Tall Thin-Framed Minimalist Boutique Standing Mirror */}
       <group position={[0, 0.08, -0.92]} rotation={[-0.035, 0, 0]}>
-        {/* Outer Thin Architectural Frame */}
         <RoundedBox
           args={[1.32, 2.72, 0.042]}
           radius={0.04}
@@ -194,13 +199,11 @@ function FittingStudioEnvironment({ isWarm }: { isWarm: boolean }) {
           />
         </RoundedBox>
 
-        {/* Subtle Inner Frame Mat */}
         <mesh position={[0, 0, 0.016]}>
           <planeGeometry args={[1.24, 2.64]} />
           <meshStandardMaterial color="#CBD5E1" roughness={0.5} />
         </mesh>
 
-        {/* Reflective Studio Mirror Glass Surface */}
         <mesh position={[0, 0, 0.022]} receiveShadow>
           <planeGeometry args={[1.19, 2.59]} />
           <meshStandardMaterial
@@ -210,7 +213,6 @@ function FittingStudioEnvironment({ isWarm }: { isWarm: boolean }) {
           />
         </mesh>
 
-        {/* Subtle Diagonal Mirror Sheen Highlight */}
         <mesh position={[-0.18, 0.25, 0.024]} rotation={[0, 0, -0.42]}>
           <planeGeometry args={[0.16, 1.9]} />
           <meshBasicMaterial color="#FFFFFF" transparent opacity={0.22} />
@@ -232,6 +234,8 @@ function ProceduralMannequin({
   aksesoris,
   siluet,
   postur,
+  customWidthScale,
+  customLengthScale,
 }: Omit<AvatarOutfitProps, "lightingMode" | "autoRotate" | "resetTrigger">) {
   const mannequinSkin = "#DFD5CA";
   const mannequinJoint = "#CFC2B4";
@@ -241,12 +245,15 @@ function ProceduralMannequin({
   const outerMat = useGarmentMaterialProps(outer, "#1E3A8A");
   const shoeMat = useGarmentMaterialProps(alasKaki, "#F8FAFC");
 
-  // Generic proportion multipliers for Siluet (Pria | Wanita) & Postur (Ramping | Proporsional | Berisi)
   const isWanita = siluet === "Wanita";
-  const wScale =
+  const baseW =
     postur === "Ramping" ? 0.88 : postur === "Berisi" ? 1.15 : 1.0;
-  const dScale =
+  const baseD =
     postur === "Ramping" ? 0.88 : postur === "Berisi" ? 1.16 : 1.0;
+
+  // Blend posture preset with TB/BB fine-tuning if provided
+  const wScale = customWidthScale ? (baseW + customWidthScale) / 2 : baseW;
+  const dScale = customWidthScale ? (baseD + customWidthScale) / 2 : baseD;
   const limbScale =
     postur === "Ramping" ? 0.9 : postur === "Berisi" ? 1.1 : 1.0;
 
@@ -254,7 +261,8 @@ function ProceduralMannequin({
   const waistMul = isWanita ? 0.78 : 0.95;
   const hipMul = isWanita ? 1.05 : 0.98;
   const headScale = isWanita ? 0.95 : 1.0;
-  const heightScale = isWanita ? 0.97 : 1.01;
+  const heightScale =
+    (isWanita ? 0.97 : 1.01) * (customLengthScale ? customLengthScale : 1.0);
 
   const chestW = 0.56 * shoulderMul * wScale;
   const waistW = 0.52 * waistMul * wScale;
@@ -266,11 +274,12 @@ function ProceduralMannequin({
   const legOffsetX = Math.max(0.115, hipW * 0.265);
 
   const topName = (atasan?.nama || "").toLowerCase();
-  const isShortSleeveTop =
-    !outer &&
-    (topName.includes("kaos") ||
-      topName.includes("t-shirt") ||
-      topName.includes("oversized"));
+  const isCrewneckTop =
+    topName.includes("kaos") ||
+    topName.includes("t-shirt") ||
+    topName.includes("tee") ||
+    topName.includes("oversized");
+  const showBareForearms = isCrewneckTop && !outer;
 
   const outerName = (outer?.nama || "").toLowerCase();
   const isBlazerOuter =
@@ -310,71 +319,90 @@ function ProceduralMannequin({
           <meshStandardMaterial color={mannequinJoint} roughness={0.6} />
         </mesh>
 
-        {/* ================= AKSESORIS: KACAMATA UV 3D ================= */}
+        {/* ================= AKSESORIS: CURVED SEMI-TRANSPARENT UV EYEWEAR ================= */}
         {aksesoris && (
-          <group position={[0, 0.02, 0.195]}>
-            <RoundedBox
-              args={[0.14, 0.085, 0.025]}
-              radius={0.018}
-              smoothness={4}
-              position={[-0.088, 0, 0]}
-              castShadow
-            >
+          <group position={[0, 0.025, 0.192]}>
+            {([-1, 1] as const).map((side) => (
+              <group
+                key={`lens-${side}`}
+                position={[side * 0.082, 0, 0]}
+                rotation={[0, side * -0.12, 0]}
+              >
+                {/* Thin Curved Outer Rim (Not a Solid Block) */}
+                <mesh scale={[1.18, 0.86, 0.9]} castShadow>
+                  <torusGeometry args={[0.054, 0.0075, 16, 36]} />
+                  <meshStandardMaterial
+                    color={glassesHex}
+                    roughness={0.28}
+                    metalness={0.25}
+                  />
+                </mesh>
+
+                {/* Curved Semi-Transparent Tinted Lens (~0.72 opacity) */}
+                <mesh position={[0, 0, 0.002]} scale={[1.15, 0.84, 0.25]}>
+                  <sphereGeometry
+                    args={[0.052, 24, 24, 0, Math.PI * 2, 0, Math.PI * 0.5]}
+                  />
+                  <meshStandardMaterial
+                    color="#0F172A"
+                    transparent
+                    opacity={0.72}
+                    roughness={0.12}
+                    metalness={0.35}
+                    depthWrite={false}
+                  />
+                </mesh>
+
+                {/* Subtle Diagonal White Sheen Lines on Lens */}
+                <mesh
+                  position={[-0.012, 0.005, 0.016]}
+                  rotation={[0, 0, -0.52]}
+                >
+                  <planeGeometry args={[0.011, 0.062]} />
+                  <meshBasicMaterial
+                    color="#FFFFFF"
+                    transparent
+                    opacity={0.48}
+                  />
+                </mesh>
+                <mesh
+                  position={[0.008, 0.002, 0.016]}
+                  rotation={[0, 0, -0.52]}
+                >
+                  <planeGeometry args={[0.005, 0.048]} />
+                  <meshBasicMaterial
+                    color="#FFFFFF"
+                    transparent
+                    opacity={0.32}
+                  />
+                </mesh>
+              </group>
+            ))}
+
+            {/* Slim Curved Nose Bridge */}
+            <mesh position={[0, 0.014, 0.006]} rotation={[0, 0, Math.PI / 2]}>
+              <cylinderGeometry args={[0.0055, 0.0055, 0.042, 12]} />
               <meshStandardMaterial
                 color={glassesHex}
-                roughness={0.25}
-                metalness={0.2}
-              />
-            </RoundedBox>
-            <mesh position={[-0.088, 0, 0.014]}>
-              <planeGeometry args={[0.11, 0.058]} />
-              <meshStandardMaterial
-                color="#0F172A"
-                roughness={0.1}
-                metalness={0.65}
+                roughness={0.3}
+                metalness={0.25}
               />
             </mesh>
 
-            <RoundedBox
-              args={[0.14, 0.085, 0.025]}
-              radius={0.018}
-              smoothness={4}
-              position={[0.088, 0, 0]}
-              castShadow
-            >
-              <meshStandardMaterial
-                color={glassesHex}
-                roughness={0.25}
-                metalness={0.2}
-              />
-            </RoundedBox>
-            <mesh position={[0.088, 0, 0.014]}>
-              <planeGeometry args={[0.11, 0.058]} />
-              <meshStandardMaterial
-                color="#0F172A"
-                roughness={0.1}
-                metalness={0.65}
-              />
-            </mesh>
-
-            <mesh position={[0, 0.018, 0]}>
-              <boxGeometry args={[0.055, 0.018, 0.02]} />
+            {/* Thin Temple Arms Extending Toward Ears */}
+            <mesh position={[-0.148, 0.01, -0.082]} rotation={[0, 0.08, 0]}>
+              <boxGeometry args={[0.01, 0.012, 0.175]} />
               <meshStandardMaterial color={glassesHex} roughness={0.3} />
             </mesh>
-
-            <mesh position={[-0.16, 0.01, -0.085]}>
-              <boxGeometry args={[0.016, 0.016, 0.18]} />
-              <meshStandardMaterial color={glassesHex} roughness={0.3} />
-            </mesh>
-            <mesh position={[0.16, 0.01, -0.085]}>
-              <boxGeometry args={[0.016, 0.016, 0.18]} />
+            <mesh position={[0.148, 0.01, -0.082]} rotation={[0, -0.08, 0]}>
+              <boxGeometry args={[0.01, 0.012, 0.175]} />
               <meshStandardMaterial color={glassesHex} roughness={0.3} />
             </mesh>
           </group>
         )}
       </group>
 
-      {/* ================= ATASAN (2-TIER CONTOURED TORSO) ================= */}
+      {/* ================= ATASAN (SYNCHRONIZED COLLAR, BUTTONS & MOTIF) ================= */}
       <group position={[0, 0.56, 0]}>
         {/* Upper Chest Block */}
         <RoundedBox
@@ -410,35 +438,91 @@ function ProceduralMannequin({
           />
         </RoundedBox>
 
-        {/* Collar Detail */}
-        <mesh position={[0, 0.35, 0]} rotation={[Math.PI / 2, 0, 0]} castShadow>
-          <torusGeometry args={[0.092 * headScale, 0.024, 16, 32]} />
-          <meshStandardMaterial
-            key={`collar-${topMat.color}-${Boolean(topMat.map)}`}
-            color={topMat.color}
-            map={topMat.map}
-            roughness={0.75}
-          />
-        </mesh>
-
-        {/* Shirt Placket Line */}
-        {!isShortSleeveTop && (
-          <mesh position={[0, 0.02, torsoD / 2 + 0.004]}>
-            <boxGeometry args={[0.032, 0.62, 0.01]} />
-            <meshStandardMaterial color="#CBD5E1" roughness={0.6} />
+        {isCrewneckTop ? (
+          /* KAOS: Circular Ribbed Crew-Neck Collar */
+          <mesh
+            position={[0, 0.345, 0.008]}
+            rotation={[Math.PI / 2 + 0.08, 0, 0]}
+            castShadow
+          >
+            <torusGeometry args={[0.094 * headScale, 0.02, 16, 36]} />
+            <meshStandardMaterial
+              color={atasan?.warnaHex || "#1E293B"}
+              roughness={0.82}
+            />
           </mesh>
+        ) : (
+          /* KEMEJA: Folded Pointed Collar Wings + Vertical Button Placket & Buttons */
+          <group>
+            {/* Neck Stand */}
+            <mesh
+              position={[0, 0.35, -0.005]}
+              rotation={[Math.PI / 2, 0, 0]}
+              castShadow
+            >
+              <torusGeometry args={[0.088 * headScale, 0.018, 14, 32]} />
+              <meshStandardMaterial
+                key={`stand-${topMat.color}-${Boolean(topMat.map)}`}
+                color={topMat.color}
+                map={topMat.map}
+                roughness={0.7}
+              />
+            </mesh>
+
+            {/* Left & Right Folded Pointed Shirt Collar Flaps */}
+            <mesh
+              position={[-0.052, 0.315, torsoD / 2 - 0.01]}
+              rotation={[0.28, 0.22, -0.45]}
+              castShadow
+            >
+              <boxGeometry args={[0.085, 0.052, 0.014]} />
+              <meshStandardMaterial
+                color={atasan?.warnaHex || "#FFFFFF"}
+                roughness={0.65}
+              />
+            </mesh>
+            <mesh
+              position={[0.052, 0.315, torsoD / 2 - 0.01]}
+              rotation={[0.28, -0.22, 0.45]}
+              castShadow
+            >
+              <boxGeometry args={[0.085, 0.052, 0.014]} />
+              <meshStandardMaterial
+                color={atasan?.warnaHex || "#FFFFFF"}
+                roughness={0.65}
+              />
+            </mesh>
+
+            {/* Vertical Button Placket Strip */}
+            <mesh position={[0, 0.0, torsoD / 2 + 0.004]}>
+              <boxGeometry args={[0.034, 0.64, 0.01]} />
+              <meshStandardMaterial color="#E2E8F0" roughness={0.55} />
+            </mesh>
+
+            {/* 5 Distinct Shirt Buttons */}
+            {[0.22, 0.11, 0.0, -0.11, -0.22].map((by, idx) => (
+              <mesh
+                key={`btn-${idx}`}
+                position={[0, by, torsoD / 2 + 0.011]}
+                rotation={[Math.PI / 2, 0, 0]}
+              >
+                <cylinderGeometry args={[0.009, 0.009, 0.006, 14]} />
+                <meshStandardMaterial color="#94A3B8" roughness={0.4} />
+              </mesh>
+            ))}
+          </group>
         )}
       </group>
 
-      {/* ================= OUTER LAYER (JACKET / BLAZER / HOODIE) ================= */}
+      {/* ================= OUTER LAYER (OPEN FRONT REVEALING ATASAN + LAPELS) ================= */}
       {outer && (
         <group position={[0, 0.56, 0]}>
-          {/* Left Open Jacket Front Panel */}
+          {/* Left Open Jacket Front Panel (Leaves Center Open to Show Atasan) */}
           <RoundedBox
-            args={[chestW * 0.41, 0.71, torsoD + 0.045]}
-            radius={0.05}
+            args={[chestW * 0.36, 0.71, torsoD + 0.048]}
+            radius={0.048}
             smoothness={4}
-            position={[-chestW * 0.33, -0.01, 0.005]}
+            position={[-chestW * 0.35, -0.01, 0.006]}
             castShadow
             receiveShadow
           >
@@ -452,10 +536,10 @@ function ProceduralMannequin({
 
           {/* Right Open Jacket Front Panel */}
           <RoundedBox
-            args={[chestW * 0.41, 0.71, torsoD + 0.045]}
-            radius={0.05}
+            args={[chestW * 0.36, 0.71, torsoD + 0.048]}
+            radius={0.048}
             smoothness={4}
-            position={[chestW * 0.33, -0.01, 0.005]}
+            position={[chestW * 0.35, -0.01, 0.006]}
             castShadow
             receiveShadow
           >
@@ -483,38 +567,73 @@ function ProceduralMannequin({
             />
           </RoundedBox>
 
-          {/* Blazer Lapels OR Hoodie Hood Collar */}
+          {/* Open Lapels / Collar Details Synchronized to Outer Type */}
           {isBlazerOuter ? (
             <>
+              {/* Tailored Notched Blazer Lapels */}
               <mesh
-                position={[-0.09, 0.16, torsoD / 2 + 0.03]}
-                rotation={[0, 0, -0.22]}
+                position={[-chestW * 0.17, 0.15, torsoD / 2 + 0.032]}
+                rotation={[0, 0.12, -0.24]}
+                castShadow
               >
-                <boxGeometry args={[0.052, 0.34, 0.018]} />
-                <meshStandardMaterial color={outer.warnaHex} roughness={0.65} />
+                <boxGeometry args={[0.068, 0.38, 0.018]} />
+                <meshStandardMaterial color={outer.warnaHex} roughness={0.6} />
               </mesh>
               <mesh
-                position={[0.09, 0.16, torsoD / 2 + 0.03]}
-                rotation={[0, 0, 0.22]}
+                position={[chestW * 0.17, 0.15, torsoD / 2 + 0.032]}
+                rotation={[0, -0.12, 0.24]}
+                castShadow
               >
-                <boxGeometry args={[0.052, 0.34, 0.018]} />
-                <meshStandardMaterial color={outer.warnaHex} roughness={0.65} />
+                <boxGeometry args={[0.068, 0.38, 0.018]} />
+                <meshStandardMaterial color={outer.warnaHex} roughness={0.6} />
               </mesh>
             </>
           ) : isHoodieOuter ? (
-            <mesh
-              position={[0, 0.36, -0.06]}
-              rotation={[0.45, 0, 0]}
-              castShadow
-            >
-              <torusGeometry args={[0.135 * headScale, 0.052, 16, 32]} />
-              <meshStandardMaterial color={outer.warnaHex} roughness={0.82} />
-            </mesh>
+            <>
+              <mesh
+                position={[0, 0.36, -0.06]}
+                rotation={[0.45, 0, 0]}
+                castShadow
+              >
+                <torusGeometry args={[0.135 * headScale, 0.052, 16, 32]} />
+                <meshStandardMaterial color={outer.warnaHex} roughness={0.82} />
+              </mesh>
+              {/* Hoodie Drawstrings */}
+              <mesh position={[-0.055, 0.2, torsoD / 2 + 0.028]}>
+                <cylinderGeometry args={[0.005, 0.005, 0.22, 8]} />
+                <meshStandardMaterial color="#E2E8F0" roughness={0.5} />
+              </mesh>
+              <mesh position={[0.055, 0.21, torsoD / 2 + 0.028]}>
+                <cylinderGeometry args={[0.005, 0.005, 0.2, 8]} />
+                <meshStandardMaterial color="#E2E8F0" roughness={0.5} />
+              </mesh>
+            </>
           ) : (
-            <mesh position={[0, 0.355, -0.01]} rotation={[Math.PI / 2, 0, 0]}>
-              <torusGeometry args={[0.11 * headScale, 0.028, 16, 32]} />
-              <meshStandardMaterial color={outer.warnaHex} roughness={0.75} />
-            </mesh>
+            <>
+              {/* Bomber / Jacket Open Collar & Metallic Zipper Trim */}
+              <mesh position={[0, 0.355, -0.015]} rotation={[Math.PI / 2, 0, 0]}>
+                <torusGeometry
+                  args={[0.108 * headScale, 0.026, 16, Math.PI * 1.4]}
+                />
+                <meshStandardMaterial color={outer.warnaHex} roughness={0.75} />
+              </mesh>
+              <mesh position={[-chestW * 0.168, -0.01, torsoD / 2 + 0.03]}>
+                <boxGeometry args={[0.012, 0.66, 0.012]} />
+                <meshStandardMaterial
+                  color="#CBD5E1"
+                  metalness={0.55}
+                  roughness={0.3}
+                />
+              </mesh>
+              <mesh position={[chestW * 0.168, -0.01, torsoD / 2 + 0.03]}>
+                <boxGeometry args={[0.012, 0.66, 0.012]} />
+                <meshStandardMaterial
+                  color="#CBD5E1"
+                  metalness={0.55}
+                  roughness={0.3}
+                />
+              </mesh>
+            </>
           )}
         </group>
       )}
@@ -530,7 +649,6 @@ function ProceduralMannequin({
             position={[side * armOffsetX, 0.84, 0]}
             rotation={[0, 0, tilt]}
           >
-            {/* Upper Sleeve */}
             <mesh position={[0, -0.17, 0]} castShadow>
               <cylinderGeometry
                 args={[
@@ -550,18 +668,17 @@ function ProceduralMannequin({
               />
             </mesh>
 
-            {/* Forearm */}
             <mesh position={[0, -0.47, 0.01]} castShadow>
               <cylinderGeometry
                 args={[
-                  (isShortSleeveTop ? 0.056 : outer ? 0.076 : 0.066) *
+                  (showBareForearms ? 0.056 : outer ? 0.076 : 0.066) *
                     limbScale,
-                  (isShortSleeveTop ? 0.046 : 0.056) * limbScale,
+                  (showBareForearms ? 0.046 : 0.056) * limbScale,
                   0.32,
                   24,
                 ]}
               />
-              {isShortSleeveTop ? (
+              {showBareForearms ? (
                 <meshStandardMaterial color={mannequinSkin} roughness={0.55} />
               ) : (
                 <meshStandardMaterial
@@ -575,7 +692,6 @@ function ProceduralMannequin({
               )}
             </mesh>
 
-            {/* Mannequin Hand */}
             <mesh
               position={[0, -0.67, 0.02]}
               scale={[0.85 * limbScale, 1.12, 0.7 * limbScale]}
@@ -605,13 +721,11 @@ function ProceduralMannequin({
           />
         </RoundedBox>
 
-        {/* Belt Line */}
         <mesh position={[0, 0.09, 0]}>
           <boxGeometry args={[hipW + 0.01, 0.032, hipD + 0.01]} />
           <meshStandardMaterial color="#1E293B" roughness={0.45} />
         </mesh>
 
-        {/* Left & Right Trouser Legs */}
         {([-1, 1] as const).map((side) => (
           <group key={`leg-${side}`} position={[side * legOffsetX, -0.62, 0]}>
             <mesh castShadow receiveShadow>
@@ -705,7 +819,6 @@ export default function Avatar3DScene(props: AvatarOutfitProps) {
       <color attach="background" args={[studioBg]} />
       <fog attach="fog" args={[studioBg, 5.5, 11.5]} />
 
-      {/* Fitting Studio Balanced Contrast Lighting */}
       <ambientLight
         intensity={isWarm ? 0.68 : 0.78}
         color={isWarm ? "#FFFBEB" : "#FFFFFF"}
@@ -737,9 +850,10 @@ export default function Avatar3DScene(props: AvatarOutfitProps) {
         aksesoris={props.aksesoris}
         siluet={props.siluet}
         postur={props.postur}
+        customWidthScale={props.customWidthScale}
+        customLengthScale={props.customLengthScale}
       />
 
-      {/* Soft Contact Shadows directly beneath shoes on podium */}
       <ContactShadows
         position={[0, -1.205, 0]}
         opacity={0.38}

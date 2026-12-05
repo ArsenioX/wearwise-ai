@@ -36,6 +36,7 @@ import {
   type GarmentItem,
 } from "@/context/WardrobeContext";
 import { parseStylistPrompt, solveOutfits } from "@/lib/stylistEngine";
+import { calculateBodyProfile } from "@/lib/bodyProfile";
 
 const Avatar3DScene = dynamic<AvatarOutfitProps>(
   () => import("@/components/Avatar3DScene"),
@@ -140,8 +141,24 @@ export default function Studio3DTab() {
 
   const [viewMode, setViewMode] = useState<"3d" | "2d" | "ar">("3d");
   const [arComboCursor, setArComboCursor] = useState<number>(0);
+  const [tbCm, setTbCm] = useState<number>(168);
+  const [bbKg, setBbKg] = useState<number>(65);
   const [siluet, setSiluet] = useState<AvatarSilhouette>("Pria");
   const [postur, setPostur] = useState<AvatarPosture>("Proporsional");
+
+  const bodyProfile = useMemo(
+    () => calculateBodyProfile(tbCm, bbKg),
+    [tbCm, bbKg]
+  );
+
+  const handleUpdateBodyProfile = useCallback(
+    (nextTb: number, nextBb: number) => {
+      setTbCm(nextTb);
+      setBbKg(nextBb);
+      setPostur(calculateBodyProfile(nextTb, nextBb).postur);
+    },
+    []
+  );
   const [lightingMode, setLightingMode] =
     useState<StudioLightingMode>("terang");
   const [autoRotate, setAutoRotate] = useState<boolean>(false);
@@ -644,9 +661,15 @@ export default function Studio3DTab() {
                 </div>
               </div>
 
-              <p className="text-[11px] text-slate-500 leading-snug">
-                Visualisasi proporsi generik untuk padu padan warna &amp; siluet (bukan pemindaian ukuran tubuh)
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] text-slate-500 leading-snug">
+                  Visualisasi proporsi generik untuk padu padan warna &amp; siluet (bukan pemindaian ukuran tubuh)
+                </p>
+                <span className="px-2.5 py-0.5 rounded-full bg-white border border-[#E2E8F0] text-[10px] font-bold text-[#0F5132]">
+                  {bodyProfile.tbCm}cm / {bodyProfile.bbKg}kg • Size{" "}
+                  {bodyProfile.size}
+                </span>
+              </div>
             </div>
           )}
 
@@ -662,6 +685,8 @@ export default function Studio3DTab() {
                   aksesoris={activeSlots.Aksesoris}
                   siluet={siluet}
                   postur={postur}
+                  customWidthScale={bodyProfile.widthScale}
+                  customLengthScale={bodyProfile.lengthScale}
                   lightingMode={lightingMode}
                   autoRotate={autoRotate}
                   resetTrigger={resetTrigger}
@@ -674,7 +699,7 @@ export default function Studio3DTab() {
                   Geser untuk putar 360° • Gulir/cubit untuk zoom
                 </span>
                 <span className="px-3 py-1.5 rounded-full bg-[#0F5132]/90 text-white text-[11px] font-bold shadow-2xs">
-                  Formalitas {rataFormalitas.toFixed(1)}/5
+                  Size {bodyProfile.size} • Formalitas {rataFormalitas.toFixed(1)}/5
                 </span>
               </div>
             </div>
@@ -684,6 +709,9 @@ export default function Studio3DTab() {
               outer={activeSlots.Outer}
               bawahan={activeSlots.Bawahan}
               aksesoris={activeSlots.Aksesoris}
+              tbCm={tbCm}
+              bbKg={bbKg}
+              onUpdateBodyProfile={handleUpdateBodyProfile}
               outfitTitle={
                 activeArEntry?.judul ??
                 selectedOutfit?.acara ??
