@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#0F5132"/>
+  <rect x="28" y="28" width="456" height="456" rx="88" stroke="#10B981" stroke-opacity="0.35" stroke-width="4"/>
+  <!-- Hanger hook -->
+  <path d="M256 106C274.778 106 290 121.222 290 140C290 154.5 280.5 166.5 267 171.5C259.5 174.3 256 179.5 256 188V200" stroke="#F8FAFC" stroke-width="20" stroke-linecap="round"/>
+  <!-- Editorial Jacket / Shirt Silhouette -->
+  <path d="M188 202L256 184L324 202L388 248L358 308L322 288V394C322 402.837 314.837 410 306 410H206C197.163 410 190 402.837 190 394V288L154 308L124 248L188 202Z" fill="#F8FAFC"/>
+  <!-- Lapel / Collar V detail -->
+  <path d="M222 194L256 254L290 194" stroke="#0F5132" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Sparkle / AI badge accent in Warm Amber -->
+  <path d="M368 122L376 146L400 154L376 162L368 186L360 162L336 154L360 146L368 122Z" fill="#F59E0B"/>
+</svg>
