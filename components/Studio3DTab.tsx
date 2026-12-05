@@ -1,10 +1,11 @@
 "use client";
 
-import React, { Component, useState, useMemo } from "react";
+import React, { Component, useState, useMemo, useCallback } from "react";
 import dynamic from "next/dynamic";
 import {
   Box,
   LayoutGrid,
+  Camera,
   RotateCcw,
   Sun,
   Sparkles,
@@ -16,6 +17,7 @@ import {
   ArrowLeft,
   Play,
   Pause,
+  SkipForward,
 } from "lucide-react";
 import GarmentIllustration from "@/components/GarmentIllustration";
 import type {
@@ -24,6 +26,7 @@ import type {
   AvatarSilhouette,
   StudioLightingMode,
 } from "@/components/Avatar3DScene";
+import type { ARMirrorStageProps } from "@/components/ARMirrorStage";
 import {
   useWardrobe,
   FORMALITY_LABELS,
@@ -45,6 +48,23 @@ const Avatar3DScene = dynamic<AvatarOutfitProps>(
         </div>
         <p className="text-xs sm:text-sm font-semibold text-[#0F172A]">
           Memuat Panggung Manekin 3D...
+        </p>
+      </div>
+    ),
+  }
+);
+
+const ARMirrorStage = dynamic<ARMirrorStageProps>(
+  () => import("@/components/ARMirrorStage"),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-[460px] sm:h-[540px] w-full flex flex-col items-center justify-center gap-3 bg-[#F8FAFC] text-slate-600 p-6 text-center">
+        <div className="w-10 h-10 rounded-2xl bg-[#0F5132]/10 text-[#0F5132] flex items-center justify-center animate-pulse">
+          <Camera className="w-5 h-5" />
+        </div>
+        <p className="text-xs sm:text-sm font-semibold text-[#0F172A]">
+          Menyiapkan Modul AR Mirror...
         </p>
       </div>
     ),
@@ -118,7 +138,8 @@ export default function Studio3DTab() {
     setActiveTab,
   } = useWardrobe();
 
-  const [viewMode, setViewMode] = useState<"3d" | "2d">("3d");
+  const [viewMode, setViewMode] = useState<"3d" | "2d" | "ar">("3d");
+  const [arComboCursor, setArComboCursor] = useState<number>(0);
   const [siluet, setSiluet] = useState<AvatarSilhouette>("Pria");
   const [postur, setPostur] = useState<AvatarPosture>("Proporsional");
   const [lightingMode, setLightingMode] =
@@ -247,6 +268,92 @@ export default function Studio3DTab() {
 
   const hasCustomChanges = Object.keys(activeOverrides).length > 0;
 
+  // Build a deck of valid outfit combinations from the wardrobe for AR gesture cycling
+  const arOutfitDeck = useMemo(() => {
+    const deck: {
+      judul: string;
+      skor: number;
+      slots: Partial<Record<GarmentCategory, string | null>>;
+    }[] = [];
+    const seenKeys = new Set<string>();
+
+    if (selectedOutfit) {
+      const map: Partial<Record<GarmentCategory, string | null>> = {
+        Atasan: null,
+        Bawahan: null,
+        Outer: null,
+        "Alas Kaki": null,
+        Aksesoris: null,
+      };
+      for (const s of selectedOutfit.slots) {
+        map[s.peran] = s.item.id;
+      }
+      const sig = `${map.Atasan}|${map.Bawahan}|${map.Outer}`;
+      seenKeys.add(sig);
+      deck.push({
+        judul: `${selectedOutfit.acara} (#${selectedOutfit.peringkat})`,
+        skor: selectedOutfit.skor,
+        slots: map,
+      });
+    }
+
+    const prompts = [
+      {
+        label: "Smart Casual Kuliah",
+        text: "Presentasi kuliah pagi, cuaca mendung, gaya smart casual, tanpa belanja",
+      },
+      {
+        label: "Kasual Streetwear Cerah",
+        text: "Hangout santai siang terik, gaya kasual streetwear",
+      },
+      {
+        label: "Gaya Harian Hujan",
+        text: "Kuliah pagi cuaca hujan, gaya kasual",
+      },
+    ];
+
+    for (const p of prompts) {
+      const ctx = parseStylistPrompt(p.text, cuacaAktif);
+      const res = solveOutfits(ctx, items);
+      for (const sol of res.solusi) {
+        const sig = `${sol.atasan.id}|${sol.bawahan.id}|${sol.outer?.id ?? null}`;
+        if (seenKeys.has(sig)) continue;
+        seenKeys.add(sig);
+        deck.push({
+          judul: p.label,
+          skor: sol.skor,
+          slots: {
+            Atasan: sol.atasan.id,
+            Bawahan: sol.bawahan.id,
+            Outer: sol.outer?.id ?? null,
+            "Alas Kaki": sol.alasKaki?.id ?? null,
+            Aksesoris: sol.aksesoris?.id ?? null,
+          },
+        });
+      }
+    }
+
+    return deck;
+  }, [selectedOutfit, items, cuacaAktif]);
+
+  const activeArEntry =
+    arOutfitDeck.length > 0
+      ? arOutfitDeck[arComboCursor % arOutfitDeck.length]
+      : null;
+
+  const handleCycleNextOutfit = useCallback(() => {
+    if (arOutfitDeck.length === 0) return;
+    setArComboCursor((prev) => {
+      const nextIdx = (prev + 1) % arOutfitDeck.length;
+      const chosen = arOutfitDeck[nextIdx];
+      setOverrideState({
+        key: baseKey,
+        map: { ...chosen.slots },
+      });
+      return nextIdx;
+    });
+  }, [arOutfitDeck, baseKey]);
+
   const handleSwapSlot = (
     kategori: GarmentCategory,
     itemId: string | null
@@ -365,12 +472,12 @@ export default function Studio3DTab() {
         <div className="lg:col-span-7 bg-[#FFFFFF] rounded-3xl border border-[#E2E8F0] overflow-hidden shadow-[0_1px_3px_rgba(15,23,42,0.03)] flex flex-col">
           {/* Top Stage Control Bar */}
           <div className="px-4 sm:px-5 py-3.5 border-b border-[#E2E8F0] bg-[#FFFFFF] flex flex-wrap items-center justify-between gap-3">
-            {/* Switch Mode: Avatar 3D vs Kolase 2D */}
-            <div className="inline-flex items-center p-1 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
+            {/* Switch Mode: Avatar 3D vs Kolase 2D vs AR Mirror */}
+            <div className="inline-flex flex-wrap items-center p-1 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] gap-0.5">
               <button
                 type="button"
                 onClick={() => setViewMode("3d")}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                   viewMode === "3d"
                     ? "bg-[#0F5132] text-white shadow-2xs"
                     : "text-slate-600 hover:text-[#0F172A]"
@@ -382,7 +489,7 @@ export default function Studio3DTab() {
               <button
                 type="button"
                 onClick={() => setViewMode("2d")}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                   viewMode === "2d"
                     ? "bg-[#0F5132] text-white shadow-2xs"
                     : "text-slate-600 hover:text-[#0F172A]"
@@ -391,9 +498,21 @@ export default function Studio3DTab() {
                 <LayoutGrid className="w-3.5 h-3.5" />
                 <span>Kolase 2D</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("ar")}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  viewMode === "ar"
+                    ? "bg-[#0F5132] text-white shadow-2xs"
+                    : "text-slate-600 hover:text-[#0F172A]"
+                }`}
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>AR Mirror (Kamera)</span>
+              </button>
             </div>
 
-            {/* 3D Camera & Studio Lighting Controls */}
+            {/* Mode-Specific Right Controls */}
             {viewMode === "3d" ? (
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -449,6 +568,15 @@ export default function Studio3DTab() {
                   <span>Reset Kamera</span>
                 </button>
               </div>
+            ) : viewMode === "ar" ? (
+              <button
+                type="button"
+                onClick={handleCycleNextOutfit}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#ECFDF5] hover:bg-[#10B981]/20 border border-[#10B981]/40 text-xs font-bold text-[#0F5132] transition-colors cursor-pointer"
+              >
+                <SkipForward className="w-3.5 h-3.5" />
+                <span>Ganti Outfit Berikutnya</span>
+              </button>
             ) : (
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#ECFDF5] border border-[#10B981]/30 text-[11px] font-bold text-[#0F5132]">
                 <ShieldCheck className="w-3.5 h-3.5 text-[#10B981]" />
@@ -550,6 +678,34 @@ export default function Studio3DTab() {
                 </span>
               </div>
             </div>
+          ) : viewMode === "ar" ? (
+            <ARMirrorStage
+              atasan={activeSlots.Atasan}
+              outer={activeSlots.Outer}
+              bawahan={activeSlots.Bawahan}
+              aksesoris={activeSlots.Aksesoris}
+              outfitTitle={
+                activeArEntry?.judul ??
+                selectedOutfit?.acara ??
+                "Padu Padan Lemari Digital"
+              }
+              outfitScore={
+                activeArEntry?.skor ??
+                selectedOutfit?.skor ??
+                defaultBaseSlots.skorAwal ??
+                90
+              }
+              outfitIndexLabel={
+                arOutfitDeck.length > 0
+                  ? `Kombinasi #${(arComboCursor % arOutfitDeck.length) + 1}/${
+                      arOutfitDeck.length
+                    }`
+                  : "Outfit Aktif"
+              }
+              onCycleNextOutfit={handleCycleNextOutfit}
+              onFallback3D={() => setViewMode("3d")}
+              onFallback2D={() => setViewMode("2d")}
+            />
           ) : (
             /* FALLBACK WAJIB: MODE KOLASE 2D (TRACEABLE GARMENT CARDS) */
             <div className="p-5 sm:p-6 bg-[#F8FAFC] min-h-[460px] flex flex-col justify-between gap-5">
