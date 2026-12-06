@@ -74,6 +74,7 @@ import {
 } from "@/context/WardrobeContext";
 import { parseStylistPrompt, solveOutfits } from "@/lib/stylistEngine";
 import { calculateBodyProfile } from "@/lib/bodyProfile";
+import { getGarmentPhotoUrl } from "@/lib/garmentPhotos";
 
 const Avatar3DScene = dynamic<AvatarOutfitProps>(
   () => import("@/components/Avatar3DScene"),
@@ -3679,6 +3680,7 @@ export default function Studio3DTab() {
           <div className="space-y-2.5">
             {SLOT_ORDER.map(({ kategori, wajib, deskripsi }) => {
               const currentItem = activeSlots[kategori];
+              const headerPhotoUrl = getGarmentPhotoUrl(currentItem);
               const categoryOptions = items.filter(
                 (i) => i.kategori === kategori
               );
@@ -3704,14 +3706,18 @@ export default function Studio3DTab() {
                     className="w-full p-3.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-[#F8FAFC] transition-colors"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-12 h-12 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-1.5 flex items-center justify-center shrink-0">
+                      <div
+                        className={`w-12 h-12 rounded-xl border border-[#E2E8F0] overflow-hidden flex items-center justify-center shrink-0 ${
+                          headerPhotoUrl ? "bg-white" : "bg-[#F8FAFC] p-1.5"
+                        }`}
+                      >
                         {currentItem ? (
-                          currentItem.fotoUrl && currentItem.gunakanFotoAsli ? (
+                          headerPhotoUrl ? (
                             // eslint-disable-next-line @next/next/no-img-element
                             <img
-                              src={currentItem.fotoUrl}
+                              src={headerPhotoUrl}
                               alt={currentItem.nama}
-                              className="max-w-full max-h-full object-contain rounded-lg"
+                              className="w-full h-full object-contain bg-white p-1"
                             />
                           ) : (
                             <GarmentIllustration
@@ -3791,6 +3797,7 @@ export default function Studio3DTab() {
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           {categoryOptions.map((opt) => {
                             const isEquipped = currentItem?.id === opt.id;
+                            const photoUrl = getGarmentPhotoUrl(opt);
                             return (
                               <button
                                 key={opt.id}
@@ -3802,13 +3809,26 @@ export default function Studio3DTab() {
                                     : "bg-[#F8FAFC] hover:bg-white border-[#E2E8F0]"
                                 }`}
                               >
-                                <div className="w-10 h-10 rounded-lg bg-white border border-[#E2E8F0] p-1 shrink-0 flex items-center justify-center">
-                                  <GarmentIllustration
-                                    kategori={opt.kategori}
-                                    warnaHex={opt.warnaHex}
-                                    motif={opt.motif}
-                                    nama={opt.nama}
-                                  />
+                                <div
+                                  className={`w-10 h-10 rounded-lg bg-white border border-[#E2E8F0] overflow-hidden shrink-0 flex items-center justify-center ${
+                                    photoUrl ? "" : "p-1"
+                                  }`}
+                                >
+                                  {photoUrl ? (
+                                    // eslint-disable-next-line @next/next/no-img-element
+                                    <img
+                                      src={photoUrl}
+                                      alt={opt.nama}
+                                      className="w-full h-full object-contain bg-white p-1"
+                                    />
+                                  ) : (
+                                    <GarmentIllustration
+                                      kategori={opt.kategori}
+                                      warnaHex={opt.warnaHex}
+                                      motif={opt.motif}
+                                      nama={opt.nama}
+                                    />
+                                  )}
                                 </div>
                                 <div className="min-w-0 flex-1">
                                   <p className="text-xs font-bold text-[#0F172A] truncate">
