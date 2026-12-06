@@ -73,8 +73,15 @@ export interface FullBodyPhotoSession {
 
 export type TryOnCompareViewMode = "ai" | "vector";
 
+export type TryOnImageSource = "idm-vton" | "kolors-vton" | "canvas-fallback";
+
 export interface GeminiTryOnAuditResult {
+  /** Image displayed in "Foto Realistis AI" mode (HF try-on photo or local canvas composite fallback). */
   compositeImageUrl: string;
+  /** Real photorealistic try-on photo from Hugging Face Spaces (null when the canvas fallback was used). */
+  generatedImageUrl: string | null;
+  tryOnSource: TryOnImageSource;
+  tryOnStatusNote: string;
   fitScore: number;
   lightingFilter: string;
   fabricDrapeNote: string;
@@ -678,9 +685,17 @@ export default function FullBodyPhotoStage({
     isAiMode: boolean
   ) => {
     if (!activeUrl) return;
-    const ext = activeUrl.startsWith("data:image/png") ? "png" : "jpg";
+    const ext = activeUrl.startsWith("data:image/png")
+      ? "png"
+      : activeUrl.startsWith("data:image/webp")
+        ? "webp"
+        : "jpg";
     const modeSlug = isAiMode ? "realistis-ai" : "overlay-vektor";
     const link = document.createElement("a");
+    if (!activeUrl.startsWith("data:")) {
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+    }
     link.download = `wearwise-${modeSlug}-look-${look.peringkat}-skor-${look.skor}.${ext}`;
     link.href = activeUrl;
     link.click();
@@ -976,7 +991,7 @@ export default function FullBodyPhotoStage({
                           }`}
                         >
                           <Sparkles className="w-3 h-3" />
-                          <span>Hasil Gemini AI</span>
+                          <span>Foto Realistis AI</span>
                         </button>
                         <button
                           type="button"
@@ -1026,10 +1041,10 @@ export default function FullBodyPhotoStage({
                       <div className="absolute inset-0 bg-slate-900/55 backdrop-blur-[2px] flex flex-col items-center justify-center p-4 text-center gap-2.5 text-white">
                         <Loader2 className="w-7 h-7 text-[#10B981] animate-spin" />
                         <p className="text-xs font-bold">
-                          Menganalisis &amp; Merender Komposit (Gemini AI)...
+                          Membuat Foto Try-On Realistis (Hugging Face + Gemini AI)...
                         </p>
                         <p className="text-[11px] text-slate-200 leading-snug max-w-[14rem]">
-                          Menyelaraskan perspektif pakaian, bayangan jatuh, &amp; pencahayaan ukuran{" "}
+                          Antrean GPU publik bisa memakan waktu hingga 1–2 menit. Menyesuaikan pakaian ukuran{" "}
                           {recommendedSize}...
                         </p>
                       </div>
@@ -1044,7 +1059,7 @@ export default function FullBodyPhotoStage({
                       disabled={!displayedImageSrc || isGenerating}
                       title={
                         isShowingAi
-                          ? "Unduh Hasil Gemini AI"
+                          ? "Unduh Foto Realistis AI"
                           : "Unduh gambar Overlay Vektor"
                       }
                       className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/95 hover:bg-white disabled:opacity-50 border border-[#E2E8F0] text-[#0F172A] text-[11px] font-bold shadow-xs cursor-pointer"
@@ -1086,6 +1101,17 @@ export default function FullBodyPhotoStage({
                           <p className="text-[11px] font-medium text-[#0F172A] leading-relaxed">
                             {cachedAiResult.stylingVerdict}
                           </p>
+                          {cachedAiResult.tryOnStatusNote && (
+                            <p
+                              className={`text-[10px] leading-snug rounded-lg px-2 py-1 ${
+                                cachedAiResult.generatedImageUrl
+                                  ? "bg-[#0F5132]/5 text-[#0F5132]"
+                                  : "bg-amber-50 text-amber-800"
+                              }`}
+                            >
+                              {cachedAiResult.tryOnStatusNote}
+                            </p>
+                          )}
                           <p className="text-[10px] text-slate-600 leading-snug pt-1 border-t border-[#10B981]/15">
                             <strong className="text-[#0F5132]">Jatuh Kain:</strong>{" "}
                             {cachedAiResult.fabricDrapeNote}
@@ -1120,7 +1146,7 @@ export default function FullBodyPhotoStage({
                               <span>Memproses Foto Realistis AI...</span>
                             </>
                           ) : (
-                            <span>✨ Render Foto Realistis (Gemini AI)</span>
+                            <span>✨ Render Foto Realistis (AI Try-On)</span>
                           )}
                         </button>
                       ) : (
@@ -1132,7 +1158,7 @@ export default function FullBodyPhotoStage({
                           className="w-full py-2 px-3 rounded-xl bg-[#ECFDF5] hover:bg-[#10B981]/20 border border-[#10B981]/40 text-[#0F5132] text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                         >
                           <Download className="w-3.5 h-3.5" />
-                          <span>Unduh Hasil Gemini AI (Tersimpan)</span>
+                          <span>Unduh Foto Realistis AI (Tersimpan)</span>
                         </button>
                       )}
 

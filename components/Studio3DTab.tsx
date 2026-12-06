@@ -21,6 +21,7 @@ import {
   SkipForward,
   Layers,
   AlertTriangle,
+  Download,
 } from "lucide-react";
 import GarmentIllustration from "@/components/GarmentIllustration";
 import type {
@@ -38,7 +39,11 @@ import type {
   GeminiTryOnAuditResult,
   RawPoseLandmark,
 } from "@/components/FullBodyPhotoStage";
-import type { GeminiTryOnResponsePayload } from "@/app/api/gemini-tryon/route";
+import type {
+  GeminiStylingAnalysis,
+  GeminiTryOnResponsePayload,
+  VirtualTryOnSource,
+} from "@/app/api/gemini-tryon/route";
 import { buildTryOnCacheKey } from "@/utils/imagePreprocess";
 import {
   drawFootwearOverlay,
@@ -674,7 +679,7 @@ async function renderGeminiCompositeOnCanvas(
   look: CuratedLookVariation,
   tbCm: number,
   bbKg: number,
-  analysis: GeminiTryOnResponsePayload
+  analysis: GeminiStylingAnalysis
 ): Promise<string> {
   const [userImg, topPhoto, bottomPhoto, outerPhoto] = await Promise.all([
     loadHtmlImage(session.preprocessed.dataUrl),
@@ -1333,6 +1338,147 @@ async function renderGeminiCompositeOnCanvas(
   return canvas.toDataURL("image/jpeg", 0.92);
 }
 
+const GARMENT_PATTERN_EN: Record<string, string> = {
+  Polos: "solid",
+  Garis: "striped",
+  "Kotak-kotak": "plaid",
+};
+
+const GARMENT_TYPE_EN: Record<GarmentCategory, string> = {
+  Atasan: "top",
+  Bawahan: "pants",
+  Outer: "jacket",
+  "Alas Kaki": "shoes",
+  Aksesoris: "accessory",
+};
+
+/**
+ * Builds a clean, centered garment reference image (768×1024 JPEG on white) for Hugging Face
+ * virtual try-on Spaces: uses the real product photo when available, otherwise renders a flat-lay.
+ */
+async function renderGarmentReferenceImage(
+  look: CuratedLookVariation
+): Promise<{ dataUrl: string; description: string } | null> {
+  const item = look.atasan ?? look.outer ?? look.bawahan ?? null;
+  if (!item) return null;
+
+  const cw = 768;
+  const ch = 1024;
+  const canvas = document.createElement("canvas");
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fillRect(0, 0, cw, ch);
+
+  const colorName = getColorNameFromHex(item.warnaHex, item.warnaNama);
+  const patternEn = GARMENT_PATTERN_EN[item.motif] ?? "solid";
+  const description = `${patternEn} ${colorName} ${GARMENT_TYPE_EN[item.kategori]}, ${item.nama}`
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 150);
+
+  const productPhoto = await loadOptionalGarmentImage(item);
+  if (productPhoto && productPhoto.naturalWidth > 0) {
+    const pad = 56;
+    const scale = Math.min(
+      (cw - pad * 2) / productPhoto.naturalWidth,
+      (ch - pad * 2) / productPhoto.naturalHeight
+    );
+    const dw = productPhoto.naturalWidth * scale;
+    const dh = productPhoto.naturalHeight * scale;
+    try {
+      ctx.drawImage(productPhoto, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
+      return { dataUrl: canvas.toDataURL("image/jpeg", 0.92), description };
+    } catch {
+      // Tainted/cross-origin image → fall through to the rendered flat-lay
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillRect(0, 0, cw, ch);
+    }
+  }
+
+  const { r, g, b } = parseHexRgb(item.warnaHex);
+  const shade = (k: number) =>
+    `rgb(${clampChannel(r * k)}, ${clampChannel(g * k)}, ${clampChannel(b * k)})`;
+
+  const path = new Path2D();
+  if (item.kategori === "Bawahan") {
+    path.moveTo(250, 150);
+    path.lineTo(518, 150);
+    path.lineTo(546, 880);
+    path.lineTo(400, 880);
+    path.lineTo(384, 430);
+    path.lineTo(368, 880);
+    path.lineTo(222, 880);
+    path.closePath();
+  } else {
+    const sleeveLong = item.kategori === "Outer";
+    path.moveTo(304, 170);
+    path.quadraticCurveTo(384, 240, 464, 170);
+    path.lineTo(566, 204);
+    if (sleeveLong) {
+      path.lineTo(676, 720);
+      path.lineTo(610, 736);
+    } else {
+      path.lineTo(670, 360);
+      path.lineTo(592, 412);
+    }
+    path.lineTo(542, 340);
+    path.lineTo(550, 862);
+    path.lineTo(218, 862);
+    path.lineTo(226, 340);
+    if (sleeveLong) {
+      path.lineTo(158, 736);
+      path.lineTo(92, 720);
+    } else {
+      path.lineTo(176, 412);
+      path.lineTo(98, 360);
+    }
+    path.lineTo(202, 204);
+    path.closePath();
+  }
+
+  // Soft ground shadow
+  ctx.save();
+  ctx.shadowColor = "rgba(15, 23, 42, 0.18)";
+  ctx.shadowBlur = 28;
+  ctx.shadowOffsetY = 12;
+  ctx.fillStyle = shade(1);
+  ctx.fill(path);
+  ctx.restore();
+
+  // Woven pattern + volumetric shading clipped to garment silhouette
+  ctx.save();
+  ctx.clip(path);
+  if (item.motif === "Garis") {
+    ctx.fillStyle = isLightHex(item.warnaHex) ? shade(0.72) : shade(1.45);
+    for (let y = 120; y < 900; y += 44) {
+      ctx.fillRect(0, y, cw, 16);
+    }
+  } else if (item.motif === "Kotak-kotak") {
+    ctx.globalAlpha = 0.32;
+    ctx.fillStyle = isLightHex(item.warnaHex) ? shade(0.6) : shade(1.6);
+    for (let x = 0; x < cw; x += 64) ctx.fillRect(x, 0, 22, ch);
+    for (let y = 0; y < ch; y += 64) ctx.fillRect(0, y, cw, 22);
+    ctx.globalAlpha = 1;
+  }
+  const sideShade = ctx.createLinearGradient(90, 0, 680, 0);
+  sideShade.addColorStop(0, "rgba(0, 0, 0, 0.16)");
+  sideShade.addColorStop(0.45, "rgba(255, 255, 255, 0.08)");
+  sideShade.addColorStop(1, "rgba(0, 0, 0, 0.18)");
+  ctx.fillStyle = sideShade;
+  ctx.fillRect(0, 0, cw, ch);
+  ctx.restore();
+
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = shade(0.7);
+  ctx.stroke(path);
+
+  return { dataUrl: canvas.toDataURL("image/jpeg", 0.92), description };
+}
+
 export default function Studio3DTab() {
   const {
     items,
@@ -1503,6 +1649,15 @@ export default function Studio3DTab() {
       });
 
       try {
+        // Clean garment reference (product photo or rendered flat-lay) for the HF try-on Space
+        let garmentReference: { dataUrl: string; description: string } | null =
+          null;
+        try {
+          garmentReference = await renderGarmentReferenceImage(look);
+        } catch {
+          garmentReference = null;
+        }
+
         const response = await fetch("/api/gemini-tryon", {
           method: "POST",
           headers: {
@@ -1511,6 +1666,9 @@ export default function Studio3DTab() {
           body: JSON.stringify({
             imageBase64: photoSession.preprocessed.imageBase64,
             mimeType: photoSession.preprocessed.mimeType,
+            garmentImageBase64: garmentReference?.dataUrl,
+            garmentMimeType: garmentReference ? "image/jpeg" : undefined,
+            garmentDescription: garmentReference?.description,
             items: formattedPayloadItems,
             tb: bodyProfile.tbCm,
             bb: bodyProfile.bbKg,
@@ -1549,7 +1707,7 @@ export default function Studio3DTab() {
           throw new Error(exactApiError);
         }
 
-        const analysisPayload: GeminiTryOnResponsePayload = {
+        const analysisPayload: GeminiStylingAnalysis = {
           fitScore:
             typeof data.fitScore === "number" && Number.isFinite(data.fitScore)
               ? Math.min(100, Math.max(0, Math.round(data.fitScore)))
@@ -1571,16 +1729,46 @@ export default function Studio3DTab() {
               : "Perpaduan warna dan siluet pakaian tampak proporsional serta serasi.",
         };
 
-        const compositeImageUrl = await renderGeminiCompositeOnCanvas(
-          photoSession,
-          look,
-          bodyProfile.tbCm,
-          bodyProfile.bbKg,
-          analysisPayload
-        );
+        const generatedImageUrl =
+          typeof data.generatedImageUrl === "string" &&
+          data.generatedImageUrl.trim().length > 0
+            ? data.generatedImageUrl.trim()
+            : null;
+        const validSources: VirtualTryOnSource[] = [
+          "idm-vton",
+          "kolors-vton",
+          "canvas-fallback",
+        ];
+        const tryOnSource: VirtualTryOnSource =
+          generatedImageUrl &&
+          data.tryOnSource &&
+          validSources.includes(data.tryOnSource)
+            ? data.tryOnSource
+            : "canvas-fallback";
+        const tryOnStatusNote =
+          typeof data.tryOnStatusNote === "string" &&
+          data.tryOnStatusNote.trim().length > 0
+            ? data.tryOnStatusNote.trim()
+            : generatedImageUrl
+              ? "Foto realistis dihasilkan oleh AI Virtual Try-On (Hugging Face)."
+              : "Antrean GPU publik sedang sibuk, menampilkan komposit kanvas fotorealistis lokal.";
+
+        // Real HF try-on photo when available; otherwise graceful local canvas composite fallback
+        const compositeImageUrl =
+          generatedImageUrl ??
+          (await renderGeminiCompositeOnCanvas(
+            photoSession,
+            look,
+            bodyProfile.tbCm,
+            bodyProfile.bbKg,
+            analysisPayload
+          ));
 
         const cachedEntry: GeminiTryOnAuditResult = {
           compositeImageUrl,
+          generatedImageUrl,
+          tryOnSource,
+          tryOnStatusNote,
           fitScore: analysisPayload.fitScore,
           lightingFilter: analysisPayload.lightingFilter,
           fabricDrapeNote: analysisPayload.fabricDrapeNote,
@@ -1603,7 +1791,9 @@ export default function Studio3DTab() {
           peringkat: look.peringkat,
         });
         showToast(
-          `Hasil Gemini AI & Audit Stylist untuk Look #${look.peringkat} siap ditampilkan!`
+          generatedImageUrl
+            ? `Foto Realistis AI & Audit Stylist untuk Look #${look.peringkat} siap ditampilkan!`
+            : `Antrean GPU sibuk — Look #${look.peringkat} ditampilkan dengan komposit kanvas lokal & Audit Stylist.`
         );
       } catch (err) {
         const exactErrMsg =
@@ -2392,6 +2582,17 @@ export default function Studio3DTab() {
                   <p className="text-xs text-[#0F172A] leading-relaxed">
                     {activeAuditEntry.result.stylingVerdict}
                   </p>
+                  {activeAuditEntry.result.tryOnStatusNote && (
+                    <p
+                      className={`text-[11px] leading-snug rounded-lg px-2 py-1 ${
+                        activeAuditEntry.result.generatedImageUrl
+                          ? "bg-[#0F5132]/5 text-[#0F5132]"
+                          : "bg-amber-50 text-amber-800"
+                      }`}
+                    >
+                      {activeAuditEntry.result.tryOnStatusNote}
+                    </p>
+                  )}
                   <p className="text-[11px] text-slate-600 leading-snug">
                     <strong className="text-[#0F5132]">Pencahayaan:</strong>{" "}
                     {activeAuditEntry.result.lightingFilter} •{" "}
@@ -2401,40 +2602,76 @@ export default function Studio3DTab() {
                 </div>
               </div>
 
-              <div className="inline-flex w-full items-center p-0.5 rounded-xl bg-white border border-[#E2E8F0]">
+              <div className="flex items-center gap-2">
+                <div className="inline-flex flex-1 items-center p-0.5 rounded-xl bg-white border border-[#E2E8F0]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleChangeCardCompareMode(
+                        activeAuditEntry.cacheKey,
+                        "ai"
+                      )
+                    }
+                    className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                      activeAuditEntry.compareMode === "ai"
+                        ? "bg-[#0F5132] text-white shadow-2xs"
+                        : "text-slate-600 hover:text-[#0F172A]"
+                    }`}
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>Foto Realistis AI</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleChangeCardCompareMode(
+                        activeAuditEntry.cacheKey,
+                        "vector"
+                      )
+                    }
+                    className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                      activeAuditEntry.compareMode === "vector"
+                        ? "bg-[#0F5132] text-white shadow-2xs"
+                        : "text-slate-600 hover:text-[#0F172A]"
+                    }`}
+                  >
+                    <Layers className="w-3 h-3" />
+                    <span>Overlay Vektor</span>
+                  </button>
+                </div>
+
                 <button
                   type="button"
-                  onClick={() =>
-                    handleChangeCardCompareMode(
-                      activeAuditEntry.cacheKey,
-                      "ai"
-                    )
-                  }
-                  className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                    activeAuditEntry.compareMode === "ai"
-                      ? "bg-[#0F5132] text-white shadow-2xs"
-                      : "text-slate-600 hover:text-[#0F172A]"
-                  }`}
+                  onClick={() => {
+                    const activeSrc =
+                      activeAuditEntry.compareMode === "ai"
+                        ? activeAuditEntry.result.compositeImageUrl
+                        : (vectorPreviewsMap[activeAuditEntry.lookId] ??
+                          activeAuditEntry.result.compositeImageUrl);
+                    if (!activeSrc) return;
+                    const ext = activeSrc.startsWith("data:image/png")
+                      ? "png"
+                      : activeSrc.startsWith("data:image/webp")
+                        ? "webp"
+                        : "jpg";
+                    const link = document.createElement("a");
+                    if (!activeSrc.startsWith("data:")) {
+                      link.target = "_blank";
+                      link.rel = "noopener noreferrer";
+                    }
+                    link.download = `wearwise-${
+                      activeAuditEntry.compareMode === "ai"
+                        ? "realistis-ai"
+                        : "overlay-vektor"
+                    }-look-${activeAuditEntry.peringkat}.${ext}`;
+                    link.href = activeSrc;
+                    link.click();
+                  }}
+                  title="Unduh gambar try-on"
+                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-[#E2E8F0] text-[#0F5132] text-[11px] font-bold shadow-2xs cursor-pointer shrink-0"
                 >
-                  <Sparkles className="w-3 h-3" />
-                  <span>Hasil Gemini AI</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleChangeCardCompareMode(
-                      activeAuditEntry.cacheKey,
-                      "vector"
-                    )
-                  }
-                  className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                    activeAuditEntry.compareMode === "vector"
-                      ? "bg-[#0F5132] text-white shadow-2xs"
-                      : "text-slate-600 hover:text-[#0F172A]"
-                  }`}
-                >
-                  <Layers className="w-3 h-3" />
-                  <span>Overlay Vektor</span>
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Unduh</span>
                 </button>
               </div>
             </div>
