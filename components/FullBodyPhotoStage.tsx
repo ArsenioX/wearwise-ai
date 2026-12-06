@@ -1,6 +1,13 @@
 "use client";
 
-import React, { useState, useRef, useMemo, useEffect } from "react";
+import React, {
+  useState,
+  useRef,
+  useMemo,
+  useEffect,
+  useCallback,
+} from "react";
+import { Client } from "@gradio/client";
 import {
   ImageUp,
   Sparkles,
@@ -20,6 +27,7 @@ import {
 } from "lucide-react";
 import GarmentIllustration from "@/components/GarmentIllustration";
 import {
+  getColorNameFromHex,
   type GarmentCategory,
   type GarmentItem,
   type WeatherCondition,
@@ -27,6 +35,7 @@ import {
 import { type GarmentSizeLabel } from "@/lib/bodyProfile";
 import { parseStylistPrompt, solveOutfits } from "@/lib/stylistEngine";
 import { isLightHex, type Point2D } from "@/lib/poseOutfitOverlay";
+import type { GeminiTryOnResponsePayload } from "@/app/api/gemini-tryon/route";
 import {
   buildTryOnCacheKey,
   preprocessImageForTryOn,
@@ -70,8 +79,8 @@ export type TryOnCompareViewMode = "ai" | "2d" | "original";
 export type TryOnImageSource =
   | "cat-vton"
   | "kolors-vton"
-  | "idm-vton"
-  | "oot-diffusion";
+  | "oot-diffusion"
+  | "idm-vton";
 
 export interface GeminiTryOnAuditResult {
   /** Final head-to-toe photorealistic try-on image (VTON + perspective-aligned Shoes & Eyewear). */
@@ -80,7 +89,6 @@ export interface GeminiTryOnAuditResult {
   generatedImageUrl: string;
   tryOnSource: TryOnImageSource;
   tryOnStatusNote: string;
-  /** Always false/undefined: a missing VTON photo is surfaced as an error card, never a vector fallback. */
   isFallback?: boolean;
   fitScore: number;
   lightingFilter: string;
@@ -133,6 +141,11 @@ const WASM_CDN_FALLBACK =
 const POSE_MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
 
+// Direct browser-to-Hugging-Face 3-minute (180s) timeout per Space (unrestricted by Vercel 60s limit)
+const BROWSER_SPACE_TIMEOUT_MS = 180_000;
+const HF_KOLORS_SPACE = "Kwai-Kolors/Kolors-Virtual-Try-On";
+const HF_OOTD_SPACE = "levihsu/OOTDiffusion";
+
 function clampByte(v: number): number {
   return Math.min(255, Math.max(0, Math.round(v)));
 }
@@ -166,10 +179,865 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
     const img = new window.Image();
     img.crossOrigin = "anonymous";
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error("Gagal memuat gambar VTON"));
+    img.onerror = () => reject(new Error("Gagal memuat gambar"));
     img.src = src;
   });
 }
+
+async function loadOptionalGarmentPhoto(
+  item: GarmentItem | null
+): Promise<HTMLImageElement | null> {
+  if (!item?.fotoUrl || !item.gunakanFotoAsli) return null;
+  try {
+    return await loadImageElement(item.fotoUrl);
+  } catch {
+    return null;
+  }
+}
+
+function dataUrlToFile(dataUrl: string, filename: string): File {
+  const commaIdx = dataUrl.indexOf(",");
+  const header = commaIdx >= 0 ? dataUrl.slice(0, commaIdx) : "";
+  const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+  const mimeMatch = header.match(/data:([^;]+);/i);
+  const mime = mimeMatch?.[1] || "image/jpeg";
+  const binStr = window.atob(base64);
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i += 1) {
+    bytes[i] = binStr.charCodeAt(i);
+  }
+  return new File([bytes], filename, { type: mime });
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === "string") {
+        resolve(reader.result);
+      } else {
+        reject(new Error("Gagal membaca Blob hasil VTON"));
+      }
+    };
+    reader.onerror = () => reject(new Error("Gagal mengonversi Blob hasil VTON"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function withBrowserTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  label: string
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(
+        new Error(
+          `${label} melebihi batas waktu ${Math.round(ms / 1000)} detik`
+        )
+      );
+    }, ms);
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      },
+      (err: unknown) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function formatElapsedId(sec: number): string {
+  if (sec < 60) return `${sec} dtk`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}m ${s < 10 ? `0${s}` : s}d`;
+}
+
+// ---------------------------------------------------------------------------
+// High-Res (768x1024) Browser Studio Full-Outfit Collage Blob Generator
+// (Upper half: Outer layered visibly over Top; Lower half: Pants/Trousers)
+// ---------------------------------------------------------------------------
+
+function paintStudioCollageShape(
+  ctx: CanvasRenderingContext2D,
+  path: Path2D,
+  item: GarmentItem,
+  photo: HTMLImageElement | null,
+  bbox: { x: number; y: number; w: number; h: number },
+  isPants = false,
+  shadowBlur = 18
+): void {
+  const { r, g, b } = parseHexToRgb(item.warnaHex, "#475569");
+  const light = isLightHex(item.warnaHex || "#FFFFFF");
+  const shade = (k: number) =>
+    `rgb(${clampByte(r * k)}, ${clampByte(g * k)}, ${clampByte(b * k)})`;
+
+  // Soft studio contact shadow onto #FFFFFF canvas
+  ctx.save();
+  ctx.shadowColor = "rgba(15, 23, 42, 0.12)";
+  ctx.shadowBlur = shadowBlur;
+  ctx.shadowOffsetY = 6;
+  ctx.fillStyle = shade(1);
+  ctx.fill(path);
+  ctx.restore();
+
+  ctx.save();
+  ctx.clip(path);
+
+  if (photo && photo.naturalWidth > 0) {
+    try {
+      ctx.drawImage(photo, bbox.x, bbox.y, bbox.w, bbox.h);
+    } catch {
+      ctx.fillStyle = shade(1);
+      ctx.fillRect(bbox.x, bbox.y, bbox.w, bbox.h);
+    }
+  } else {
+    ctx.fillStyle = shade(1);
+    ctx.fillRect(bbox.x, bbox.y, bbox.w, bbox.h);
+
+    // Subtle woven textile micro-fibers
+    ctx.fillStyle = light
+      ? "rgba(15, 23, 42, 0.022)"
+      : "rgba(255, 255, 255, 0.026)";
+    for (let y = bbox.y; y < bbox.y + bbox.h; y += 3) {
+      ctx.fillRect(bbox.x, y, bbox.w, 1);
+    }
+
+    if (item.motif === "Garis") {
+      ctx.fillStyle = light ? shade(0.76) : shade(1.38);
+      for (let x = bbox.x + 10; x < bbox.x + bbox.w; x += 22) {
+        ctx.fillRect(x, bbox.y, 5, bbox.h);
+      }
+    } else if (item.motif === "Kotak-kotak") {
+      ctx.globalAlpha = 0.28;
+      ctx.fillStyle = light ? shade(0.64) : shade(1.52);
+      for (let x = bbox.x; x < bbox.x + bbox.w; x += 38) {
+        ctx.fillRect(x, bbox.y, 10, bbox.h);
+      }
+      for (let y = bbox.y; y < bbox.y + bbox.h; y += 38) {
+        ctx.fillRect(bbox.x, y, bbox.w, 10);
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  // 3D cylindrical studio shading + subtle trouser press crease
+  if (isPants) {
+    for (const legCx of [308, 460]) {
+      const legGrad = ctx.createLinearGradient(legCx - 76, 0, legCx + 76, 0);
+      legGrad.addColorStop(0, "rgba(15, 23, 42, 0.14)");
+      legGrad.addColorStop(
+        0.5,
+        light ? "rgba(255, 255, 255, 0.22)" : "rgba(255, 255, 255, 0.1)"
+      );
+      legGrad.addColorStop(1, "rgba(15, 23, 42, 0.15)");
+      ctx.fillStyle = legGrad;
+      ctx.fillRect(legCx - 78, bbox.y, 156, bbox.h);
+    }
+  } else {
+    const cylGrad = ctx.createLinearGradient(bbox.x, 0, bbox.x + bbox.w, 0);
+    cylGrad.addColorStop(0, "rgba(15, 23, 42, 0.14)");
+    cylGrad.addColorStop(
+      0.44,
+      light ? "rgba(255, 255, 255, 0.2)" : "rgba(255, 255, 255, 0.09)"
+    );
+    cylGrad.addColorStop(1, "rgba(15, 23, 42, 0.16)");
+    ctx.fillStyle = cylGrad;
+    ctx.fillRect(bbox.x, bbox.y, bbox.w, bbox.h);
+  }
+  ctx.restore();
+
+  ctx.save();
+  ctx.lineWidth = 2.0;
+  ctx.strokeStyle = light ? "rgba(100, 116, 139, 0.38)" : shade(0.7);
+  ctx.stroke(path);
+  ctx.restore();
+}
+
+/**
+ * Generates a high-resolution (768x1024) white-background full-outfit studio collage `File` (`Blob`):
+ * - Upper Half (y = 42..508): Outer layered visibly open over Top
+ * - Lower Half (y = 520..976): Pants / Trousers / Jeans / Shorts
+ */
+async function renderBrowserFullOutfitCollageBlob(
+  look: CuratedLookVariation
+): Promise<File> {
+  const cw = 768;
+  const ch = 1024;
+  const canvas = document.createElement("canvas");
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    throw new Error("Kanvas browser tidak tersedia untuk kolase pakaian.");
+  }
+
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fillRect(0, 0, cw, ch);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  const [topPhoto, outerPhoto, bottomPhoto] = await Promise.all([
+    loadOptionalGarmentPhoto(look.atasan),
+    loadOptionalGarmentPhoto(look.outer),
+    loadOptionalGarmentPhoto(look.bawahan),
+  ]);
+
+  // 1. LOWER HALF (y = 520..976): Pants / Trousers / Jeans / Shorts
+  if (look.bawahan) {
+    const lowerBot = look.bawahan.nama.toLowerCase();
+    const isShorts = lowerBot.includes("pendek") || lowerBot.includes("short");
+    const isJeans = lowerBot.includes("jeans") || lowerBot.includes("denim");
+    const hemY = isShorts ? 758 : 974;
+
+    const pantsPath = new Path2D();
+    pantsPath.moveTo(248, 520);
+    pantsPath.quadraticCurveTo(384, 528, 520, 520);
+    pantsPath.quadraticCurveTo(544, 650, 534, hemY);
+    pantsPath.lineTo(422, hemY);
+    pantsPath.quadraticCurveTo(404, 718, 384, 636);
+    pantsPath.quadraticCurveTo(364, 718, 346, hemY);
+    pantsPath.lineTo(234, hemY);
+    pantsPath.quadraticCurveTo(224, 650, 248, 520);
+    pantsPath.closePath();
+
+    paintStudioCollageShape(
+      ctx,
+      pantsPath,
+      look.bawahan,
+      bottomPhoto,
+      { x: 222, y: 518, w: 324, h: hemY - 518 },
+      true,
+      18
+    );
+
+    // Waistband, fly, pockets & topstitching
+    const lightBot = isLightHex(look.bawahan.warnaHex);
+    ctx.save();
+    ctx.strokeStyle = isJeans
+      ? "rgba(217, 149, 42, 0.78)"
+      : lightBot
+        ? "rgba(71, 85, 105, 0.42)"
+        : "rgba(248, 250, 252, 0.26)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(249, 546);
+    ctx.lineTo(519, 546);
+    ctx.moveTo(384, 524);
+    ctx.lineTo(384, 626);
+    ctx.moveTo(250, 562);
+    ctx.lineTo(294, 616);
+    ctx.moveTo(518, 562);
+    ctx.lineTo(474, 616);
+    ctx.stroke();
+
+    ctx.fillStyle = lightBot ? "#64748B" : "#CBD5E1";
+    ctx.beginPath();
+    ctx.arc(384, 534, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // 2. UPPER HALF (y = 54..506): Inner Top + Optional Open Layered Outer
+  if (look.atasan) {
+    const lowerTop = look.atasan.nama.toLowerCase();
+    const isTee =
+      lowerTop.includes("kaos") ||
+      lowerTop.includes("t-shirt") ||
+      lowerTop.includes("tee") ||
+      lowerTop.includes("oversized");
+    const isPolo = lowerTop.includes("polo");
+
+    const topPath = new Path2D();
+    if (look.outer) {
+      topPath.moveTo(304, 64);
+      topPath.quadraticCurveTo(384, isTee ? 114 : 104, 464, 64);
+      topPath.lineTo(524, 102);
+      topPath.lineTo(526, 502);
+      topPath.quadraticCurveTo(384, 508, 242, 502);
+      topPath.lineTo(244, 102);
+      topPath.closePath();
+    } else {
+      topPath.moveTo(308, 66);
+      topPath.quadraticCurveTo(384, isTee ? 116 : 104, 460, 66);
+      topPath.lineTo(560, 106);
+      if (isTee || isPolo) {
+        topPath.lineTo(658, 242);
+        topPath.lineTo(590, 286);
+      } else {
+        topPath.lineTo(656, 472);
+        topPath.lineTo(596, 486);
+      }
+      topPath.lineTo(526, 214);
+      topPath.lineTo(532, 504);
+      topPath.quadraticCurveTo(384, 510, 236, 504);
+      topPath.lineTo(242, 214);
+      if (isTee || isPolo) {
+        topPath.lineTo(178, 286);
+        topPath.lineTo(110, 242);
+      } else {
+        topPath.lineTo(172, 486);
+        topPath.lineTo(112, 472);
+      }
+      topPath.lineTo(208, 106);
+      topPath.closePath();
+    }
+
+    paintStudioCollageShape(
+      ctx,
+      topPath,
+      look.atasan,
+      topPhoto,
+      { x: 108, y: 60, w: 552, h: 452 },
+      false,
+      20
+    );
+
+    // Shirt collar wings + placket buttons OR crewneck ribbed trim
+    const lightTop = isLightHex(look.atasan.warnaHex);
+    const topRgb = parseHexToRgb(look.atasan.warnaHex, "#FFFFFF");
+    ctx.save();
+    if (!isTee) {
+      ctx.fillStyle = `rgb(${clampByte(topRgb.r * 0.97 + 4)}, ${clampByte(
+        topRgb.g * 0.97 + 4
+      )}, ${clampByte(topRgb.b * 0.97 + 4)})`;
+      ctx.strokeStyle = lightTop
+        ? "rgba(100, 116, 139, 0.5)"
+        : "rgba(255, 255, 255, 0.34)";
+      ctx.lineWidth = 2;
+
+      const leftCollar = new Path2D();
+      leftCollar.moveTo(310, 60);
+      leftCollar.lineTo(382, 98);
+      leftCollar.lineTo(348, 132);
+      leftCollar.lineTo(296, 88);
+      leftCollar.closePath();
+      ctx.fill(leftCollar);
+      ctx.stroke(leftCollar);
+
+      const rightCollar = new Path2D();
+      rightCollar.moveTo(458, 60);
+      rightCollar.lineTo(472, 88);
+      rightCollar.lineTo(420, 132);
+      rightCollar.lineTo(386, 98);
+      rightCollar.closePath();
+      ctx.fill(rightCollar);
+      ctx.stroke(rightCollar);
+
+      const placketEndY = isPolo ? 210 : 498;
+      ctx.strokeStyle = lightTop
+        ? "rgba(148, 163, 184, 0.42)"
+        : "rgba(255, 255, 255, 0.2)";
+      ctx.lineWidth = 12;
+      ctx.beginPath();
+      ctx.moveTo(384, 102);
+      ctx.lineTo(384, placketEndY);
+      ctx.stroke();
+
+      const btnYs = isPolo ? [136, 178] : [144, 210, 276, 342, 408, 470];
+      for (const by of btnYs) {
+        ctx.beginPath();
+        ctx.arc(384, by, 3.8, 0, Math.PI * 2);
+        ctx.fillStyle = lightTop ? "#94A3B8" : "#E2E8F0";
+        ctx.fill();
+      }
+    } else {
+      ctx.strokeStyle = lightTop
+        ? "rgba(100, 116, 139, 0.38)"
+        : "rgba(255, 255, 255, 0.24)";
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(312, 70);
+      ctx.quadraticCurveTo(384, 118, 456, 70);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 3. OUTER LAYERED VISIBLY OPEN OVER TOP ON UPPER HALF
+  if (look.outer) {
+    const lowerOuter = look.outer.nama.toLowerCase();
+    const isBlazer = lowerOuter.includes("blazer") || lowerOuter.includes("jas");
+    const isBomber = lowerOuter.includes("bomber");
+    const isHoodie = lowerOuter.includes("hoodie") || lowerOuter.includes("fleece");
+    const outRgb = parseHexToRgb(look.outer.warnaHex, "#334155");
+    const shadeOut = (k: number) =>
+      `rgb(${clampByte(outRgb.r * k)}, ${clampByte(
+        outRgb.g * k
+      )}, ${clampByte(outRgb.b * k)})`;
+
+    if (isHoodie) {
+      const hoodPath = new Path2D();
+      hoodPath.moveTo(272, 92);
+      hoodPath.quadraticCurveTo(292, 36, 384, 34);
+      hoodPath.quadraticCurveTo(476, 36, 496, 92);
+      hoodPath.lineTo(454, 84);
+      hoodPath.quadraticCurveTo(384, 60, 314, 84);
+      hoodPath.closePath();
+      ctx.save();
+      ctx.fillStyle = shadeOut(0.88);
+      ctx.strokeStyle = shadeOut(0.65);
+      ctx.lineWidth = 2.2;
+      ctx.fill(hoodPath);
+      ctx.stroke(hoodPath);
+      ctx.restore();
+    }
+
+    // Cast shadow from open jacket edges onto inner Top
+    ctx.save();
+    ctx.fillStyle = "rgba(15, 23, 42, 0.16)";
+    ctx.filter = "blur(5px)";
+    ctx.fillRect(322, 96, 14, 404);
+    ctx.fillRect(432, 96, 14, 404);
+    ctx.restore();
+
+    const leftOuter = new Path2D();
+    leftOuter.moveTo(300, 62);
+    leftOuter.lineTo(328, 96);
+    leftOuter.lineTo(332, isBlazer ? 488 : 506);
+    if (isBlazer) {
+      leftOuter.quadraticCurveTo(292, 512, 224, 506);
+    } else {
+      leftOuter.lineTo(224, 506);
+    }
+    leftOuter.lineTo(234, 218);
+    leftOuter.lineTo(162, 488);
+    leftOuter.lineTo(104, 472);
+    leftOuter.lineTo(198, 102);
+    leftOuter.closePath();
+
+    const rightOuter = new Path2D();
+    rightOuter.moveTo(468, 62);
+    rightOuter.lineTo(570, 102);
+    rightOuter.lineTo(664, 472);
+    rightOuter.lineTo(606, 488);
+    rightOuter.lineTo(534, 218);
+    rightOuter.lineTo(544, 506);
+    if (isBlazer) {
+      rightOuter.quadraticCurveTo(476, 512, 436, 488);
+    } else {
+      rightOuter.lineTo(436, 506);
+    }
+    rightOuter.lineTo(440, 96);
+    rightOuter.closePath();
+
+    paintStudioCollageShape(
+      ctx,
+      leftOuter,
+      look.outer,
+      outerPhoto,
+      { x: 102, y: 60, w: 234, h: 454 },
+      false,
+      22
+    );
+    paintStudioCollageShape(
+      ctx,
+      rightOuter,
+      look.outer,
+      outerPhoto,
+      { x: 432, y: 60, w: 234, h: 454 },
+      false,
+      22
+    );
+
+    // Outerwear tailoring details
+    ctx.save();
+    if (isBlazer) {
+      ctx.fillStyle = shadeOut(1.12);
+      ctx.strokeStyle = shadeOut(0.64);
+      ctx.lineWidth = 2;
+
+      const leftLapel = new Path2D();
+      leftLapel.moveTo(298, 64);
+      leftLapel.lineTo(328, 96);
+      leftLapel.lineTo(331, 316);
+      leftLapel.lineTo(284, 192);
+      leftLapel.lineTo(300, 170);
+      leftLapel.lineTo(282, 152);
+      leftLapel.closePath();
+      ctx.fill(leftLapel);
+      ctx.stroke(leftLapel);
+
+      const rightLapel = new Path2D();
+      rightLapel.moveTo(470, 64);
+      rightLapel.lineTo(486, 152);
+      rightLapel.lineTo(468, 170);
+      rightLapel.lineTo(484, 192);
+      rightLapel.lineTo(437, 316);
+      rightLapel.lineTo(440, 96);
+      rightLapel.closePath();
+      ctx.fill(rightLapel);
+      ctx.stroke(rightLapel);
+    } else if (isBomber) {
+      ctx.strokeStyle = shadeOut(0.74);
+      ctx.lineWidth = 10;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(298, 66);
+      ctx.lineTo(326, 98);
+      ctx.moveTo(470, 66);
+      ctx.lineTo(442, 98);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#CBD5E1";
+      ctx.lineWidth = 3;
+      ctx.setLineDash([5, 3]);
+      ctx.beginPath();
+      ctx.moveTo(329, 98);
+      ctx.lineTo(332, 504);
+      ctx.moveTo(439, 98);
+      ctx.lineTo(436, 504);
+      ctx.stroke();
+    } else if (isHoodie) {
+      ctx.strokeStyle = "#E2E8F0";
+      ctx.lineWidth = 3.5;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(318, 96);
+      ctx.lineTo(314, 212);
+      ctx.moveTo(450, 96);
+      ctx.lineTo(454, 212);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (b) => {
+        if (b) resolve(b);
+        else reject(new Error("Gagal mengekspor Blob kolase pakaian 768x1024"));
+      },
+      "image/png",
+      1
+    );
+  });
+
+  return new File([blob], "outfit-collage-768x1024.png", { type: "image/png" });
+}
+
+// ---------------------------------------------------------------------------
+// Direct Browser Gradio Space Helpers (3-Minute Timeout: Kolors -> OOTDiffusion)
+// ---------------------------------------------------------------------------
+
+interface GradioParamMeta {
+  parameter_name?: string | null;
+  label?: string;
+  component?: string;
+  parameter_default?: unknown;
+}
+
+interface GradioEndpointMeta {
+  parameters?: GradioParamMeta[];
+}
+
+interface GradioApiView {
+  named_endpoints?: Record<string, GradioEndpointMeta>;
+  unnamed_endpoints?: Record<string, GradioEndpointMeta>;
+}
+
+function extractGradioImageUrl(
+  data: unknown,
+  rootUrl?: string,
+  apiPrefix = "",
+  depth = 0
+): string | null {
+  if (depth > 7 || data == null) return null;
+  if (typeof data === "string") {
+    if (/^(https?:\/\/|data:image\/)/i.test(data)) return data;
+    if (data.startsWith("/") && rootUrl) {
+      return `${rootUrl.replace(/\/$/, "")}${data}`;
+    }
+    return null;
+  }
+  if (Array.isArray(data)) {
+    for (const entry of data) {
+      const found = extractGradioImageUrl(entry, rootUrl, apiPrefix, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (typeof data === "object") {
+    const rec = data as Record<string, unknown>;
+    if (typeof rec.url === "string" && rec.url) {
+      if (/^(https?:\/\/|data:image\/)/i.test(rec.url)) return rec.url;
+      if (rec.url.startsWith("/") && rootUrl) {
+        return `${rootUrl.replace(/\/$/, "")}${rec.url}`;
+      }
+    }
+    if (typeof rec.path === "string" && rec.path && rootUrl) {
+      if (/^https?:\/\//i.test(rec.path)) return rec.path;
+      const prefix = apiPrefix ? `/${apiPrefix.replace(/^\/|\/$/g, "")}` : "";
+      return `${rootUrl.replace(/\/$/, "")}${prefix}/file=${rec.path}`;
+    }
+    for (const key of ["image", "value", "composite", "background", "data"]) {
+      const found = extractGradioImageUrl(
+        rec[key],
+        rootUrl,
+        apiPrefix,
+        depth + 1
+      );
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function extractGradioFailureText(rawData: unknown): string {
+  if (Array.isArray(rawData)) {
+    for (let i = rawData.length - 1; i >= 0; i -= 1) {
+      const item = rawData[i];
+      if (typeof item === "string" && item.trim().length > 0) {
+        return item.trim().slice(0, 72);
+      }
+    }
+  }
+  return "respons kosong tanpa gambar";
+}
+
+async function fetchRemoteImageAsDataUrl(
+  url: string,
+  hfToken?: string
+): Promise<string> {
+  if (url.startsWith("data:image/")) return url;
+
+  // Try signed/public GET first without custom headers to avoid browser CORS preflight rejections
+  try {
+    const plainRes = await withBrowserTimeout(
+      fetch(url),
+      20_000,
+      "Unduhan gambar VTON"
+    );
+    if (plainRes.ok) {
+      const blob = await plainRes.blob();
+      return await blobToDataUrl(blob);
+    }
+    if ((plainRes.status === 401 || plainRes.status === 403) && hfToken) {
+      const authRes = await withBrowserTimeout(
+        fetch(url, { headers: { Authorization: `Bearer ${hfToken}` } }),
+        20_000,
+        "Unduhan terautentikasi gambar VTON"
+      );
+      if (authRes.ok) {
+        const blob = await authRes.blob();
+        return await blobToDataUrl(blob);
+      }
+    }
+  } catch {
+    // Fallback to raw URL if fetch fails
+  }
+  return url;
+}
+
+async function runKolorsBrowserVton(params: {
+  personFile: File;
+  garmentFile: File;
+  hfToken: string;
+}): Promise<string> {
+  const { personFile, garmentFile, hfToken } = params;
+  const trimmed = hfToken.trim();
+  const typedToken = trimmed ? (trimmed as `hf_${string}`) : undefined;
+
+  let app: Client | null = null;
+  try {
+    app = await Client.connect(
+      HF_KOLORS_SPACE,
+      typedToken
+        ? { hf_token: typedToken, token: typedToken, record_history: false }
+        : { record_history: false }
+    );
+
+    const api = (await app
+      .view_api()
+      .catch(() => ({ named_endpoints: {}, unnamed_endpoints: {} }))) as GradioApiView;
+    const named = api.named_endpoints ?? {};
+    const loMeta =
+      named["/lo"] ??
+      named["lo"] ??
+      Object.values(named).find((m) => (m.parameters?.length ?? 0) >= 2);
+
+    const orderedArgs = (() => {
+      const pList = loMeta?.parameters;
+      if (!pList || pList.length < 2) {
+        return [personFile, garmentFile, 0, true];
+      }
+      let assignedPerson = false;
+      return pList.map((p) => {
+        const key = `${p.parameter_name || ""} ${p.label || ""}`.toLowerCase();
+        const comp = (p.component || "").toLowerCase();
+        if (
+          key.includes("garment") ||
+          key.includes("cloth") ||
+          key.includes("garm")
+        ) {
+          return garmentFile;
+        }
+        if (key.includes("person") || key.includes("human")) {
+          assignedPerson = true;
+          return personFile;
+        }
+        if (comp.includes("image")) {
+          if (!assignedPerson) {
+            assignedPerson = true;
+            return personFile;
+          }
+          return garmentFile;
+        }
+        if (key.includes("random") || comp.includes("checkbox")) return true;
+        if (key.includes("seed") || comp.includes("slider")) return 0;
+        return p.parameter_default ?? 0;
+      });
+    })();
+
+    let rawData: unknown;
+    try {
+      const res = await app.predict("/lo", orderedArgs);
+      rawData = res.data;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      // When Kwai-Kolors hides named endpoints (`api_name: false`), invoke the 4-input tryon dependency id directly
+      if (/no endpoint matching/i.test(msg)) {
+        const deps = (
+          app.config as
+            | {
+                dependencies?: {
+                  id: number;
+                  inputs?: unknown[];
+                  outputs?: unknown[];
+                }[];
+              }
+            | undefined
+        )?.dependencies;
+        const tryonDep = deps?.find(
+          (d) =>
+            Array.isArray(d.inputs) &&
+            d.inputs.length === 4 &&
+            Array.isArray(d.outputs) &&
+            d.outputs.length >= 1
+        );
+        if (tryonDep && typeof tryonDep.id === "number") {
+          const depRes = await app.predict(tryonDep.id, orderedArgs);
+          rawData = depRes.data;
+        } else {
+          throw err;
+        }
+      } else {
+        throw err;
+      }
+    }
+
+    const imgUrl = extractGradioImageUrl(
+      rawData,
+      app.config?.root,
+      app.api_prefix
+    );
+    if (!imgUrl) {
+      throw new Error(extractGradioFailureText(rawData));
+    }
+    return await fetchRemoteImageAsDataUrl(imgUrl, trimmed);
+  } finally {
+    try {
+      app?.close();
+    } catch {
+      // ignore close errors
+    }
+  }
+}
+
+async function runOotDiffusionBrowserVton(params: {
+  personFile: File;
+  garmentFile: File;
+  look: CuratedLookVariation;
+  hfToken: string;
+}): Promise<{ imageDataUrl: string; endpointUsed: string }> {
+  const { personFile, garmentFile, look, hfToken } = params;
+  const trimmed = hfToken.trim();
+  const typedToken = trimmed ? (trimmed as `hf_${string}`) : undefined;
+
+  let app: Client | null = null;
+  try {
+    app = await Client.connect(
+      HF_OOTD_SPACE,
+      typedToken
+        ? { hf_token: typedToken, token: typedToken, record_history: false }
+        : { record_history: false }
+    );
+
+    const api = (await app
+      .view_api()
+      .catch(() => ({ named_endpoints: {} }))) as GradioApiView;
+    const named = api.named_endpoints ?? {};
+    const hasProcessDc = Boolean(named["/process_dc"] || named["process_dc"]);
+    const hasProcessHd = Boolean(named["/process_hd"] || named["process_hd"]);
+
+    // DressCode `/process_dc` with category `"Dress"` replaces full-body upper + lower outfit together (`n_steps: 30`)
+    const dcCategory =
+      (look.atasan || look.outer) && look.bawahan
+        ? "Dress"
+        : look.bawahan && !look.atasan && !look.outer
+          ? "Lower-body"
+          : "Upper-body";
+
+    let rawData: unknown = null;
+    let endpointUsed = "/process_dc";
+
+    if (hasProcessDc) {
+      try {
+        const dcRes = await app.predict("/process_dc", [
+          personFile,
+          garmentFile,
+          dcCategory,
+          1,
+          30,
+          2.0,
+          42,
+        ]);
+        rawData = dcRes.data;
+        endpointUsed = "/process_dc";
+      } catch (dcErr: unknown) {
+        if (!hasProcessHd) throw dcErr;
+      }
+    }
+
+    if (!rawData) {
+      const hdRes = await app.predict("/process_hd", [
+        personFile,
+        garmentFile,
+        1,
+        30,
+        2.0,
+        42,
+      ]);
+      rawData = hdRes.data;
+      endpointUsed = "/process_hd";
+    }
+
+    const imgUrl = extractGradioImageUrl(
+      rawData,
+      app.config?.root,
+      app.api_prefix
+    );
+    if (!imgUrl) {
+      throw new Error(extractGradioFailureText(rawData));
+    }
+    const imageDataUrl = await fetchRemoteImageAsDataUrl(imgUrl, trimmed);
+    return { imageDataUrl, endpointUsed };
+  } finally {
+    try {
+      app?.close();
+    } catch {
+      // ignore close errors
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// MediaPipe Pose Skeleton & High-Res Footwear + Eyewear Realism Compositing
+// ---------------------------------------------------------------------------
 
 function buildFallbackProportionalLandmarks(): RawPoseLandmark[] {
   const pts: RawPoseLandmark[] = Array.from({ length: 33 }, () => ({
@@ -177,20 +1045,17 @@ function buildFallbackProportionalLandmarks(): RawPoseLandmark[] {
     y: 0.5,
     visibility: 0.9,
   }));
-  // Head & Face
-  pts[0] = { x: 0.5, y: 0.145, visibility: 0.95 }; // Nose
-  pts[2] = { x: 0.472, y: 0.132, visibility: 0.95 }; // Left eye
-  pts[5] = { x: 0.528, y: 0.132, visibility: 0.95 }; // Right eye
-  pts[7] = { x: 0.448, y: 0.14, visibility: 0.9 }; // Left ear
-  pts[8] = { x: 0.552, y: 0.14, visibility: 0.9 }; // Right ear
-  // Shoulders, Elbows, Wrists
+  pts[0] = { x: 0.5, y: 0.145, visibility: 0.95 };
+  pts[2] = { x: 0.472, y: 0.132, visibility: 0.95 };
+  pts[5] = { x: 0.528, y: 0.132, visibility: 0.95 };
+  pts[7] = { x: 0.448, y: 0.14, visibility: 0.9 };
+  pts[8] = { x: 0.552, y: 0.14, visibility: 0.9 };
   pts[11] = { x: 0.39, y: 0.245, visibility: 0.98 };
   pts[12] = { x: 0.61, y: 0.245, visibility: 0.98 };
   pts[13] = { x: 0.345, y: 0.39, visibility: 0.95 };
   pts[14] = { x: 0.655, y: 0.39, visibility: 0.95 };
   pts[15] = { x: 0.33, y: 0.52, visibility: 0.92 };
   pts[16] = { x: 0.67, y: 0.52, visibility: 0.92 };
-  // Hips, Knees, Ankles, Heels, Feet
   pts[23] = { x: 0.43, y: 0.51, visibility: 0.98 };
   pts[24] = { x: 0.57, y: 0.51, visibility: 0.98 };
   pts[25] = { x: 0.425, y: 0.71, visibility: 0.96 };
@@ -204,9 +1069,6 @@ function buildFallbackProportionalLandmarks(): RawPoseLandmark[] {
   return pts;
 }
 
-/**
- * Renders ONLY clean MediaPipe pose landmarks over the user's photo for inspection.
- */
 function renderPoseSkeletonOnlyCanvas(
   img: HTMLImageElement,
   landmarks: RawPoseLandmark[]
@@ -286,10 +1148,6 @@ function renderPoseSkeletonOnlyCanvas(
   return canvas.toDataURL("image/jpeg", 0.9);
 }
 
-// ---------------------------------------------------------------------------
-// High-Res Footwear & Eyewear Realism Compositing Pass (Head-to-Toe Finish)
-// ---------------------------------------------------------------------------
-
 interface SceneAmbientSample {
   exposure: number;
   tintR: number;
@@ -336,7 +1194,10 @@ function sampleCanvasRegionAmbient(
   }
 
   const lum = 0.299 * avgR + 0.587 * avgG + 0.114 * avgB;
-  const exposure = Math.min(1.12, Math.max(0.8, 0.88 + ((lum - 120) / 255) * 0.28));
+  const exposure = Math.min(
+    1.12,
+    Math.max(0.8, 0.88 + ((lum - 120) / 255) * 0.28)
+  );
   const lf = lightingFilter.toLowerCase();
   const baseShadow =
     lf.includes("terang") || lf.includes("cerah") || lf.includes("siang")
@@ -366,7 +1227,6 @@ function mapNormalizedLandmarkToVton(
   if (!lm || (lm.visibility ?? 1) < minVis) return null;
   if (lm.x < -0.04 || lm.x > 1.04 || lm.y < -0.04 || lm.y > 1.04) return null;
 
-  // CatVTON applies `resize_and_crop(person_image, (768, 1024))` center-crop
   if (
     tryOnSource === "cat-vton" &&
     origW > 0 &&
@@ -397,9 +1257,6 @@ function mapNormalizedLandmarkToVton(
   return { x: lm.x * vtonW, y: lm.y * vtonH };
 }
 
-/**
- * Draws a smooth, perspective-scaled, shadow-blended single shoe onto a 2x supersampled canvas.
- */
 function paintPhotorealisticSingleFoot(
   ctx: CanvasRenderingContext2D,
   shoe: GarmentItem,
@@ -426,7 +1283,6 @@ function paintPhotorealisticSingleFoot(
     lower.includes("loafer") ||
     lower.includes("oxford");
 
-  // Anatomically proportional shoe dimensions in 2x supersampled space
   const baseShoeLen = Math.min(
     refShoulderSpan * 0.54,
     Math.max(refShoulderSpan * 0.38, shinLen * 0.44)
@@ -435,7 +1291,6 @@ function paintPhotorealisticSingleFoot(
   const rawFootVecY = toe.y - heel.y;
   const rawFootHoriz = Math.abs(rawFootVecX);
 
-  // Adaptive foreshortening: standing front-3/4 pose vs angled profile pose
   const profileRatio = Math.min(
     1,
     Math.max(0.32, rawFootHoriz / Math.max(1, baseShoeLen * 0.72))
@@ -448,7 +1303,6 @@ function paintPhotorealisticSingleFoot(
   const shoeW = baseShoeLen * (0.64 + 0.36 * profileRatio);
   const shoeH = baseShoeLen * (isSlide ? 0.38 : 0.48);
 
-  // Anchor center slightly below ankle, biased toward toe direction
   const centerX =
     ankle.x * 0.52 + ((heel.x + toe.x) * 0.5) * 0.48 + dirSign * shoeW * 0.08;
   const centerY = Math.max(
@@ -457,13 +1311,20 @@ function paintPhotorealisticSingleFoot(
   );
   const tiltRad = Math.max(
     -0.22,
-    Math.min(0.22, Math.atan2(rawFootVecY, Math.max(shoeW * 0.6, Math.abs(rawFootVecX))) * 0.28 * dirSign)
+    Math.min(
+      0.22,
+      Math.atan2(
+        rawFootVecY,
+        Math.max(shoeW * 0.6, Math.abs(rawFootVecX))
+      ) *
+        0.28 *
+        dirSign
+    )
   );
 
   ctx.save();
   ctx.translate(centerX, centerY);
   ctx.rotate(tiltRad);
-  // Orient local +X toward toe tip (`dirSign`), -X toward heel
   ctx.scale(dirSign, 1);
 
   const hw = shoeW * 0.5;
@@ -478,7 +1339,7 @@ function paintPhotorealisticSingleFoot(
   ctx.fill();
   ctx.restore();
 
-  // 2. Crisp ground-contact shadow directly under outsole
+  // 2. Crisp outsole-to-floor contact shadow
   ctx.save();
   ctx.filter = `blur(${Math.max(2, Math.round(shoeH * 0.08))}px)`;
   ctx.fillStyle = `rgba(8, 12, 22, ${Math.min(0.62, ambient.shadowAlpha * 1.55).toFixed(3)})`;
@@ -491,36 +1352,86 @@ function paintPhotorealisticSingleFoot(
     `rgba(${clampByte(r * k)}, ${clampByte(g * k)}, ${clampByte(b * k)}, ${a})`;
 
   if (isSlide) {
-    // Cushioned contoured footbed sole
     const solePath = new Path2D();
     solePath.moveTo(-hw * 0.92, hh * 0.28);
-    solePath.bezierCurveTo(-hw * 0.96, hh * 0.72, hw * 0.98, hh * 0.74, hw * 0.98, hh * 0.34);
-    solePath.bezierCurveTo(hw * 0.96, hh * 0.08, -hw * 0.88, hh * 0.06, -hw * 0.92, hh * 0.28);
+    solePath.bezierCurveTo(
+      -hw * 0.96,
+      hh * 0.72,
+      hw * 0.98,
+      hh * 0.74,
+      hw * 0.98,
+      hh * 0.34
+    );
+    solePath.bezierCurveTo(
+      hw * 0.96,
+      hh * 0.08,
+      -hw * 0.88,
+      hh * 0.06,
+      -hw * 0.92,
+      hh * 0.28
+    );
     solePath.closePath();
-
     ctx.fillStyle = shadeCol(0.78);
     ctx.fill(solePath);
 
-    // Sculpted arched midfoot strap
     const strapPath = new Path2D();
     strapPath.moveTo(-hw * 0.32, hh * 0.34);
-    strapPath.bezierCurveTo(-hw * 0.28, -hh * 0.56, hw * 0.44, -hh * 0.54, hw * 0.52, hh * 0.36);
-    strapPath.bezierCurveTo(hw * 0.22, hh * 0.48, -hw * 0.1, hh * 0.46, -hw * 0.32, hh * 0.34);
+    strapPath.bezierCurveTo(
+      -hw * 0.28,
+      -hh * 0.56,
+      hw * 0.44,
+      -hh * 0.54,
+      hw * 0.52,
+      hh * 0.36
+    );
+    strapPath.bezierCurveTo(
+      hw * 0.22,
+      hh * 0.48,
+      -hw * 0.1,
+      hh * 0.46,
+      -hw * 0.32,
+      hh * 0.34
+    );
     strapPath.closePath();
 
-    const strapGrad = ctx.createLinearGradient(-hw * 0.3, -hh * 0.55, hw * 0.5, hh * 0.4);
+    const strapGrad = ctx.createLinearGradient(
+      -hw * 0.3,
+      -hh * 0.55,
+      hw * 0.5,
+      hh * 0.4
+    );
     strapGrad.addColorStop(0, shadeCol(1.12));
     strapGrad.addColorStop(0.55, shadeCol(0.98));
     strapGrad.addColorStop(1, shadeCol(0.74));
     ctx.fillStyle = strapGrad;
     ctx.fill(strapPath);
   } else if (isClog) {
-    // Contoured EVA Clog upper + heel band + ventilation ports
     const clogPath = new Path2D();
     clogPath.moveTo(-hw * 0.92, -hh * 0.18);
-    clogPath.bezierCurveTo(-hw * 0.62, -hh * 0.78, hw * 0.22, -hh * 0.68, hw * 0.92, hh * 0.04);
-    clogPath.bezierCurveTo(hw * 1.04, hh * 0.48, hw * 0.82, hh * 0.72, hw * 0.18, hh * 0.72);
-    clogPath.bezierCurveTo(-hw * 0.54, hh * 0.72, -hw * 0.96, hh * 0.56, -hw * 0.92, -hh * 0.18);
+    clogPath.bezierCurveTo(
+      -hw * 0.62,
+      -hh * 0.78,
+      hw * 0.22,
+      -hh * 0.68,
+      hw * 0.92,
+      hh * 0.04
+    );
+    clogPath.bezierCurveTo(
+      hw * 1.04,
+      hh * 0.48,
+      hw * 0.82,
+      hh * 0.72,
+      hw * 0.18,
+      hh * 0.72
+    );
+    clogPath.bezierCurveTo(
+      -hw * 0.54,
+      hh * 0.72,
+      -hw * 0.96,
+      hh * 0.56,
+      -hw * 0.92,
+      -hh * 0.18
+    );
     clogPath.closePath();
 
     const clogGrad = ctx.createLinearGradient(0, -hh * 0.75, 0, hh * 0.72);
@@ -530,21 +1441,29 @@ function paintPhotorealisticSingleFoot(
     ctx.fillStyle = clogGrad;
     ctx.fill(clogPath);
 
-    // Subtle ventilation ports on toe box
-    ctx.fillStyle = lightUpper ? "rgba(30, 41, 59, 0.26)" : "rgba(15, 23, 42, 0.45)";
+    ctx.fillStyle = lightUpper
+      ? "rgba(30, 41, 59, 0.26)"
+      : "rgba(15, 23, 42, 0.45)";
     for (const [vx, vy] of [
       [0.18, -0.06],
       [0.42, 0.04],
       [0.62, 0.15],
     ]) {
       ctx.beginPath();
-      ctx.ellipse(hw * vx, hh * vy, hw * 0.075, hh * 0.09, 0.2, 0, Math.PI * 2);
+      ctx.ellipse(
+        hw * vx,
+        hh * vy,
+        hw * 0.075,
+        hh * 0.09,
+        0.2,
+        0,
+        Math.PI * 2
+      );
       ctx.fill();
     }
   } else {
-    // Ergonomic Sneaker / Tailored Loafer 3D Bezier Silhouette
     const upperPath = new Path2D();
-    upperPath.moveTo(-hw * 0.88, -hh * 0.62); // Heel collar top
+    upperPath.moveTo(-hw * 0.88, -hh * 0.62);
     upperPath.bezierCurveTo(
       -hw * 0.52,
       -hh * 0.38,
@@ -552,7 +1471,7 @@ function paintPhotorealisticSingleFoot(
       -hh * 0.82,
       hw * 0.04,
       -hh * 0.72
-    ); // Ankle collar to tongue crest
+    );
     upperPath.bezierCurveTo(
       hw * 0.36,
       -hh * 0.36,
@@ -560,7 +1479,7 @@ function paintPhotorealisticSingleFoot(
       -hh * 0.18,
       hw * 0.96,
       hh * 0.16
-    ); // Vamp slope into rounded toe box
+    );
     upperPath.bezierCurveTo(
       hw * 1.02,
       hh * 0.42,
@@ -568,7 +1487,7 @@ function paintPhotorealisticSingleFoot(
       hh * 0.52,
       hw * 0.12,
       hh * 0.52
-    ); // Midsole seam front
+    );
     upperPath.bezierCurveTo(
       -hw * 0.48,
       hh * 0.52,
@@ -576,7 +1495,7 @@ function paintPhotorealisticSingleFoot(
       hh * 0.48,
       -hw * 0.94,
       hh * 0.18
-    ); // Heel counter base
+    );
     upperPath.bezierCurveTo(
       -hw * 0.96,
       -hh * 0.18,
@@ -587,8 +1506,12 @@ function paintPhotorealisticSingleFoot(
     );
     upperPath.closePath();
 
-    // 3D directional lighting gradient across shoe upper
-    const upperGrad = ctx.createLinearGradient(-hw * 0.9, -hh * 0.75, hw * 0.95, hh * 0.55);
+    const upperGrad = ctx.createLinearGradient(
+      -hw * 0.9,
+      -hh * 0.75,
+      hw * 0.95,
+      hh * 0.55
+    );
     upperGrad.addColorStop(0, shadeCol(0.84));
     upperGrad.addColorStop(0.38, shadeCol(1.12));
     upperGrad.addColorStop(0.72, shadeCol(1.0));
@@ -596,7 +1519,6 @@ function paintPhotorealisticSingleFoot(
     ctx.fillStyle = upperGrad;
     ctx.fill(upperPath);
 
-    // Soft specular highlight along toe box / leather vamp
     ctx.save();
     ctx.clip(upperPath);
     const specGrad = ctx.createRadialGradient(
@@ -619,7 +1541,6 @@ function paintPhotorealisticSingleFoot(
     ctx.fillStyle = specGrad;
     ctx.fillRect(-hw, -hh, shoeW, shoeH);
 
-    // Sneaker quarter overlay & tonal toe-guard seam / Loafer penny saddle
     if (!isFormal) {
       ctx.strokeStyle = lightUpper
         ? "rgba(71, 85, 105, 0.28)"
@@ -630,7 +1551,6 @@ function paintPhotorealisticSingleFoot(
       ctx.quadraticCurveTo(hw * 0.54, -hh * 0.06, hw * 0.88, hh * 0.06);
       ctx.stroke();
 
-      // Clean sneaker laces along throat
       ctx.strokeStyle = lightUpper
         ? "rgba(241, 245, 249, 0.92)"
         : "rgba(248, 250, 252, 0.85)";
@@ -645,7 +1565,6 @@ function paintPhotorealisticSingleFoot(
         ctx.stroke();
       }
     } else {
-      // Loafer vamp saddle strap
       ctx.strokeStyle = shadeCol(0.64, 0.85);
       ctx.lineWidth = Math.max(2.2, shoeH * 0.1);
       ctx.beginPath();
@@ -655,7 +1574,6 @@ function paintPhotorealisticSingleFoot(
     }
     ctx.restore();
 
-    // Sculpted outsole / cup-sole
     const solePath = new Path2D();
     solePath.moveTo(-hw * 0.95, hh * 0.22);
     solePath.bezierCurveTo(
@@ -702,16 +1620,22 @@ function paintPhotorealisticSingleFoot(
     ctx.fillStyle = soleGrad;
     ctx.fill(solePath);
 
-    // Subtle upper-to-sole welt shadow seam
     ctx.strokeStyle = "rgba(15, 23, 42, 0.24)";
     ctx.lineWidth = Math.max(1.2, shoeH * 0.038);
     ctx.beginPath();
     ctx.moveTo(-hw * 0.93, hh * 0.26);
-    ctx.bezierCurveTo(-hw * 0.48, hh * 0.48, hw * 0.42, hh * 0.48, hw * 0.96, hh * 0.22);
+    ctx.bezierCurveTo(
+      -hw * 0.48,
+      hh * 0.48,
+      hw * 0.42,
+      hh * 0.48,
+      hw * 0.96,
+      hh * 0.22
+    );
     ctx.stroke();
   }
 
-  // 3. Soft trouser-hem-over-ankle ambient occlusion shadow so VTON pants blend naturally over shoe collar
+  // 3. Soft trouser-hem-over-ankle occlusion shadow
   ctx.save();
   ctx.filter = `blur(${Math.max(3, Math.round(shoeH * 0.14))}px)`;
   ctx.fillStyle = "rgba(15, 23, 42, 0.28)";
@@ -723,9 +1647,6 @@ function paintPhotorealisticSingleFoot(
   ctx.restore();
 }
 
-/**
- * Draws smooth, perspective-aligned, shadow-blended Eyewear / Watch / Cap onto a 2x supersampled canvas.
- */
 function paintPhotorealisticAccessory(
   ctx: CanvasRenderingContext2D,
   accessory: GarmentItem,
@@ -741,7 +1662,7 @@ function paintPhotorealisticAccessory(
   const frameCol = (k: number, a = 1) =>
     `rgba(${clampByte(r * k)}, ${clampByte(g * k)}, ${clampByte(b * k)}, ${a})`;
 
-  // 1. EYEWEAR (Sunglasses / Optical Glasses) anchored to Eyes (2, 5), Nose (0) & Ears (7, 8)
+  // 1. EYEWEAR (Sunglasses / Optical Glasses)
   if (
     lower.includes("kacamata") ||
     lower.includes("glasses") ||
@@ -780,7 +1701,6 @@ function paintPhotorealisticAccessory(
     const isSunglasses =
       lower.includes("hitam") || lower.includes("uv") || lower.includes("sun");
 
-    // Perspective temple arms behind outer hinges toward ears
     ctx.save();
     ctx.lineCap = "round";
     ctx.lineWidth = Math.max(2.4, eyeSpan * 0.095);
@@ -795,7 +1715,11 @@ function paintPhotorealisticAccessory(
       x: cx + cosR * (frameW * 0.48) + sinR * (lensH * 0.18),
       y: cy + sinR * (frameW * 0.48) - cosR * (lensH * 0.18),
     };
-    if (leftEar && Math.hypot(leftEar.x - leftHingeWorld.x, leftEar.y - leftHingeWorld.y) < eyeSpan * 1.6) {
+    if (
+      leftEar &&
+      Math.hypot(leftEar.x - leftHingeWorld.x, leftEar.y - leftHingeWorld.y) <
+        eyeSpan * 1.6
+    ) {
       ctx.beginPath();
       ctx.moveTo(leftHingeWorld.x, leftHingeWorld.y);
       ctx.lineTo(
@@ -804,7 +1728,14 @@ function paintPhotorealisticAccessory(
       );
       ctx.stroke();
     }
-    if (rightEar && Math.hypot(rightEar.x - rightHingeWorld.x, rightEar.y - rightHingeWorld.y) < eyeSpan * 1.6) {
+    if (
+      rightEar &&
+      Math.hypot(
+        rightEar.x - rightHingeWorld.x,
+        rightEar.y - rightHingeWorld.y
+      ) <
+        eyeSpan * 1.6
+    ) {
       ctx.beginPath();
       ctx.moveTo(rightHingeWorld.x, rightHingeWorld.y);
       ctx.lineTo(
@@ -819,7 +1750,6 @@ function paintPhotorealisticAccessory(
     ctx.translate(cx, cy);
     ctx.rotate(rollRad);
 
-    // Facial cast shadow beneath rims & nose bridge
     ctx.save();
     ctx.filter = `blur(${Math.max(2.5, Math.round(eyeSpan * 0.1))}px)`;
     ctx.fillStyle = "rgba(28, 18, 14, 0.26)";
@@ -838,7 +1768,6 @@ function paintPhotorealisticAccessory(
     }
     ctx.restore();
 
-    // Draw sculpted left & right lenses + acetate/metal rims
     const rimThickness = Math.max(2.4, eyeSpan * 0.105);
     for (const sign of [-1, 1]) {
       const lx = sign === -1 ? -bridgeHalf - lensW : bridgeHalf;
@@ -850,20 +1779,29 @@ function paintPhotorealisticAccessory(
       lensPath.roundRect(lx, ly, lensW, lensH, [rTop, rTop, rBot, rBot]);
 
       if (isSunglasses) {
-        const lensGrad = ctx.createLinearGradient(lx, ly, lx + lensW * 0.6, ly + lensH);
+        const lensGrad = ctx.createLinearGradient(
+          lx,
+          ly,
+          lx + lensW * 0.6,
+          ly + lensH
+        );
         lensGrad.addColorStop(0, "rgba(12, 18, 30, 0.84)");
         lensGrad.addColorStop(0.6, "rgba(22, 32, 48, 0.76)");
         lensGrad.addColorStop(1, "rgba(38, 50, 68, 0.64)");
         ctx.fillStyle = lensGrad;
       } else {
-        const clearGrad = ctx.createLinearGradient(lx, ly, lx + lensW, ly + lensH);
+        const clearGrad = ctx.createLinearGradient(
+          lx,
+          ly,
+          lx + lensW,
+          ly + lensH
+        );
         clearGrad.addColorStop(0, "rgba(226, 242, 254, 0.18)");
         clearGrad.addColorStop(1, "rgba(255, 255, 255, 0.05)");
         ctx.fillStyle = clearGrad;
       }
       ctx.fill(lensPath);
 
-      // Subtle diagonal studio sky reflection across lens
       ctx.save();
       ctx.clip(lensPath);
       ctx.strokeStyle = isSunglasses
@@ -877,12 +1815,10 @@ function paintPhotorealisticAccessory(
       ctx.stroke();
       ctx.restore();
 
-      // Sculpted outer frame rim
       ctx.strokeStyle = frameCol(1.0);
       ctx.lineWidth = rimThickness;
       ctx.stroke(lensPath);
 
-      // Subtle brow highlight along top rim
       ctx.strokeStyle = "rgba(255, 255, 255, 0.26)";
       ctx.lineWidth = Math.max(1, rimThickness * 0.32);
       ctx.beginPath();
@@ -891,7 +1827,6 @@ function paintPhotorealisticAccessory(
       ctx.stroke();
     }
 
-    // Arched keyhole nose bridge + metallic endpiece rivets
     ctx.strokeStyle = frameCol(0.95);
     ctx.lineWidth = rimThickness * 0.95;
     ctx.lineCap = "round";
@@ -917,7 +1852,7 @@ function paintPhotorealisticAccessory(
     return;
   }
 
-  // 2. WRISTWATCH (`jam tangan`) anchored to visible Forearm -> Wrist (13->15 or 14->16)
+  // 2. WRISTWATCH (`jam tangan`)
   if (lower.includes("jam") || lower.includes("watch")) {
     const leftArm = pts[13] && pts[15] ? { el: pts[13], wr: pts[15] } : null;
     const rightArm = pts[14] && pts[16] ? { el: pts[14], wr: pts[16] } : null;
@@ -934,7 +1869,6 @@ function paintPhotorealisticAccessory(
     ctx.translate(chosen.wr.x, chosen.wr.y);
     ctx.rotate(armAngle);
 
-    // Soft wrist shadow
     ctx.save();
     ctx.filter = "blur(2.5px)";
     ctx.fillStyle = "rgba(15, 23, 42, 0.28)";
@@ -943,7 +1877,6 @@ function paintPhotorealisticAccessory(
     ctx.fill();
     ctx.restore();
 
-    // Leather / metal strap across wrist
     ctx.fillStyle = frameCol(0.95);
     ctx.beginPath();
     ctx.roundRect(
@@ -955,7 +1888,6 @@ function paintPhotorealisticAccessory(
     );
     ctx.fill();
 
-    // Brushed metallic case & clean dial
     ctx.fillStyle = "#E2E8F0";
     ctx.strokeStyle = "#475569";
     ctx.lineWidth = Math.max(1.2, bandRadius * 0.14);
@@ -982,21 +1914,31 @@ function paintPhotorealisticAccessory(
     return;
   }
 
-  // 3. BASEBALL CAP (`topi`) anchored above Eyes (2, 5)
-  if (lower.includes("topi") || lower.includes("baseball") || lower.includes("cap")) {
+  // 3. BASEBALL CAP (`topi`)
+  if (
+    lower.includes("topi") ||
+    lower.includes("baseball") ||
+    lower.includes("cap")
+  ) {
     const eA = pts[2];
     const eB = pts[5];
     if (!eA || !eB) return;
     const leftEye = eA.x <= eB.x ? eA : eB;
     const rightEye = eA.x <= eB.x ? eB : eA;
-    const eyeSpan = Math.hypot(rightEye.x - leftEye.x, rightEye.y - leftEye.y);
+    const eyeSpan = Math.hypot(
+      rightEye.x - leftEye.x,
+      rightEye.y - leftEye.y
+    );
     const midX = (leftEye.x + rightEye.x) * 0.5;
     const midY = (leftEye.y + rightEye.y) * 0.5;
     if (midY < eyeSpan * 1.4) return;
 
     const rollRad = Math.max(
       -0.4,
-      Math.min(0.4, Math.atan2(rightEye.y - leftEye.y, rightEye.x - leftEye.x))
+      Math.min(
+        0.4,
+        Math.atan2(rightEye.y - leftEye.y, rightEye.x - leftEye.x)
+      )
     );
     const crownW = eyeSpan * 2.65;
     const crownH = eyeSpan * 1.55;
@@ -1005,16 +1947,22 @@ function paintPhotorealisticAccessory(
     ctx.translate(midX, midY - eyeSpan * 0.62);
     ctx.rotate(rollRad);
 
-    // Forehead brim cast shadow
     ctx.save();
     ctx.filter = "blur(4px)";
     ctx.fillStyle = "rgba(15, 23, 42, 0.28)";
     ctx.beginPath();
-    ctx.ellipse(0, crownH * 0.16, crownW * 0.52, crownH * 0.18, 0, 0, Math.PI * 2);
+    ctx.ellipse(
+      0,
+      crownH * 0.16,
+      crownW * 0.52,
+      crownH * 0.18,
+      0,
+      0,
+      Math.PI * 2
+    );
     ctx.fill();
     ctx.restore();
 
-    // Crown dome
     const capGrad = ctx.createLinearGradient(0, -crownH, 0, crownH * 0.2);
     capGrad.addColorStop(0, frameCol(1.12));
     capGrad.addColorStop(1, frameCol(0.8));
@@ -1032,7 +1980,6 @@ function paintPhotorealisticAccessory(
     ctx.closePath();
     ctx.fill();
 
-    // Curved visor bill
     ctx.fillStyle = frameCol(0.74);
     ctx.beginPath();
     ctx.moveTo(-crownW * 0.52, 0);
@@ -1045,10 +1992,6 @@ function paintPhotorealisticAccessory(
   }
 }
 
-/**
- * High-resolution Head-to-Toe Realism Pass: composites perspective-scaled,
- * shadow-blended Footwear and Eyewear/Accessories onto the returned VTON photo.
- */
 async function composeHeadToToeRealismPass(params: {
   vtonImageUrl: string;
   session: FullBodyPhotoSession;
@@ -1089,7 +2032,6 @@ async function composeHeadToToeRealismPass(params: {
   const origW = session.preprocessed.width || vw;
   const origH = session.preprocessed.height || vh;
 
-  // Render overlays on a 2x supersampled offscreen canvas for crisp, smooth anti-aliased edges
   const ss = 2;
   const sw = vw * ss;
   const sh = vh * ss;
@@ -1114,7 +2056,6 @@ async function composeHeadToToeRealismPass(params: {
 
   let didCompositeAny = false;
 
-  // A. Perspective-scaled, shadow-blended Footwear Pass at Ankle/Foot coordinates
   if (look.alasKaki) {
     const ank27 = mapNormalizedLandmarkToVton(
       landmarksSource[27],
@@ -1166,12 +2107,14 @@ async function composeHeadToToeRealismPass(params: {
     ];
 
     for (const fc of footConfigs) {
-      // Only composite footwear when ankles are genuinely inside the lower full-body frame
       if (!fc.ankle || fc.ankle.y < sh * 0.54 || fc.ankle.y > sh * 0.985) {
         continue;
       }
       const shinLen = fc.knee
-        ? Math.max(sh * 0.09, Math.hypot(fc.ankle.x - fc.knee.x, fc.ankle.y - fc.knee.y))
+        ? Math.max(
+            sh * 0.09,
+            Math.hypot(fc.ankle.x - fc.knee.x, fc.ankle.y - fc.knee.y)
+          )
         : sh * 0.18;
       const resolvedHeel = fc.heel ?? {
         x: fc.ankle.x - fc.outSign * shinLen * 0.05,
@@ -1197,7 +2140,6 @@ async function composeHeadToToeRealismPass(params: {
     }
   }
 
-  // B. Perspective-scaled, shadow-blended Eyewear / Accessory Pass
   if (look.aksesoris) {
     const faceNormY = landmarksSource[0]?.y ?? 0.15;
     const faceAmbient = sampleCanvasRegionAmbient(
@@ -1221,7 +2163,6 @@ async function composeHeadToToeRealismPass(params: {
 
   if (!didCompositeAny) return vtonImageUrl;
 
-  // Harmonize subtle scene ambient warmth onto supersampled accessories/shoes
   const sceneGlobal = sampleCanvasRegionAmbient(
     ctx,
     vw,
@@ -1237,15 +2178,12 @@ async function composeHeadToToeRealismPass(params: {
   octx.fillRect(0, 0, sw, sh);
   octx.restore();
 
-  // Downsample 2x overlay cleanly onto full-res VTON image
   ctx.drawImage(overCanvas, 0, 0, sw, sh, 0, 0, vw, vh);
   return canvas.toDataURL("image/jpeg", 0.95);
 }
 
 /**
- * Selects the top 2 high-impact, head-to-toe curated Looks from the user's wardrobe:
- * - Look #1: Smart Casual / Semi-Formal (layered outerwear + collared shirt + tailored pants + footwear + accessory)
- * - Look #2: Streetwear / Kasual Harian (distinct casual top/outer + jeans/pants + footwear + eyewear)
+ * Selects the top 2 high-impact, head-to-toe curated Looks from the user's wardrobe.
  */
 export function buildTwoCuratedLooks(
   items: GarmentItem[],
@@ -1406,10 +2344,6 @@ function GarmentPieceVisual({
   );
 }
 
-/**
- * Editorial 2D Studio Outfit Flat-Lay Preview displayed inside each card by default
- * before AI rendering finishes (and whenever "👕 Desain Outfit 2D" is toggled).
- */
 function Outfit2DDesignPreview({
   look,
   recommendedSize,
@@ -1444,17 +2378,14 @@ function Outfit2DDesignPreview({
 
   return (
     <div className="relative w-full h-full bg-gradient-to-b from-white via-[#F8FAFC] to-[#F1F5F9] p-3.5 flex flex-col justify-between select-none overflow-hidden">
-      {/* Subtle studio flat-lay grid dots */}
       <div
         className="pointer-events-none absolute inset-0 opacity-35"
         style={{
-          backgroundImage:
-            "radial-gradient(#CBD5E1 1px, transparent 1px)",
+          backgroundImage: "radial-gradient(#CBD5E1 1px, transparent 1px)",
           backgroundSize: "16px 16px",
         }}
       />
 
-      {/* Top Row: Photo-ready status pill + Accessory studio card */}
       <div className="relative z-10 flex items-start justify-between gap-2">
         {hasRealPhoto && userThumbUrl ? (
           <div className="inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full bg-white/95 border border-[#10B981]/35 shadow-2xs">
@@ -1486,13 +2417,17 @@ function Outfit2DDesignPreview({
         )}
       </div>
 
-      {/* Center Studio Flat-Lay Composition: Outer + Top above Pants + Footwear */}
       <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-1.5 my-1">
-        {/* Upper Garments (Atasan + Layered Outer) */}
         <div className="flex items-center justify-center gap-2 w-full">
           {look.atasan && (
             <div className="flex flex-col items-center bg-white/90 rounded-2xl border border-[#E2E8F0] px-3 py-2 shadow-2xs">
-              <div className={look.outer ? "w-24 h-24 sm:w-26 sm:h-26" : "w-30 h-28 sm:w-32 sm:h-30"}>
+              <div
+                className={
+                  look.outer
+                    ? "w-24 h-24 sm:w-26 sm:h-26"
+                    : "w-30 h-28 sm:w-32 sm:h-30"
+                }
+              >
                 <GarmentPieceVisual item={look.atasan} />
               </div>
               <span className="text-[9.5px] font-bold text-[#0F172A] truncate max-w-[7rem]">
@@ -1513,7 +2448,6 @@ function Outfit2DDesignPreview({
           )}
         </div>
 
-        {/* Lower Garments (Bawahan + Alas Kaki) */}
         <div className="flex items-end justify-center gap-2.5 w-full">
           {look.bawahan && (
             <div className="flex flex-col items-center bg-white/90 rounded-2xl border border-[#E2E8F0] px-3 py-1.5 shadow-2xs">
@@ -1539,7 +2473,6 @@ function Outfit2DDesignPreview({
         </div>
       </div>
 
-      {/* Bottom Subtle Hint */}
       <div className="relative z-10 flex items-center justify-center">
         <span className="px-2.5 py-0.5 rounded-full bg-white/90 border border-[#E2E8F0] text-[10px] font-semibold text-slate-500">
           {hasRealPhoto
@@ -1549,6 +2482,13 @@ function Outfit2DDesignPreview({
       </div>
     </div>
   );
+}
+
+interface BrowserQueueTask {
+  look: CuratedLookVariation;
+  session: FullBodyPhotoSession;
+  cacheKey: string;
+  forceRetry: boolean;
 }
 
 export default function FullBodyPhotoStage({
@@ -1575,6 +2515,13 @@ export default function FullBodyPhotoStage({
   onAutoRenderOnUploadChange,
   onOpenLightbox,
 }: FullBodyPhotoStageProps) {
+  // Keep unused legacy callbacks referenced cleanly for strict Studio3DTab prop compatibility
+  void onRenderGeminiLook;
+  void onGenerateAllLooks;
+  void autoRenderOnUpload;
+  void onAutoRenderOnUploadChange;
+  void onOpenLightbox;
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
@@ -1585,16 +2532,35 @@ export default function FullBodyPhotoStage({
     url: string;
   } | null>(null);
 
-  // Per-card manual tab override tied to the rendered image signature so newly rendered AI photos
-  // automatically switch from "👕 Desain Outfit 2D" -> "✨ Foto Realistis AI" with zero flicker.
+  // Client-side 3-minute VTON queue state & cache (unrestricted by Vercel 60s limit)
+  const [browserCache, setBrowserCache] = useState<
+    Record<string, GeminiTryOnAuditResult>
+  >({});
+  const [browserLoadingMap, setBrowserLoadingMap] = useState<
+    Record<string, boolean>
+  >({});
+  const [browserQueuePosMap, setBrowserQueuePosMap] = useState<
+    Record<string, number>
+  >({});
+  const [browserErrorMap, setBrowserErrorMap] = useState<
+    Record<string, string>
+  >({});
+  const [liveStatusMap, setLiveStatusMap] = useState<Record<string, string>>(
+    {}
+  );
+  const [activeRenderStartedAt, setActiveRenderStartedAt] = useState<
+    number | null
+  >(null);
+  const [elapsedSec, setElapsedSec] = useState<number>(0);
+  const [localAutoRender, setLocalAutoRender] = useState<boolean>(false);
+
+  // Per-card tab override tied to rendered image signature so newly rendered AI photos
+  // automatically switch from "👕 Desain Outfit 2D" -> "✨ Foto Realistis AI"
   const [tabOverrides, setTabOverrides] = useState<
     Record<string, { renderedSig: string; mode: "ai" | "2d" }>
   >({});
 
-  // High-res Head-to-Toe composited image cache (VTON + perspective-aligned Footwear & Eyewear)
-  const [headToToeMap, setHeadToToeMap] = useState<Record<string, string>>({});
-
-  // Internal Before/After Lightbox Modal state (displays the finished Head-to-Toe composite)
+  // Internal Before/After Lightbox Modal state
   const [internalLightbox, setInternalLightbox] = useState<{
     look: CuratedLookVariation;
     cacheKey: string;
@@ -1603,6 +2569,45 @@ export default function FullBodyPhotoStage({
     "side-by-side"
   );
   const [lightboxSliderPct, setLightboxSliderPct] = useState<number>(50);
+
+  // Refs for sequential `concurrency: 1` browser VTON worker
+  const browserQueueRef = useRef<BrowserQueueTask[]>([]);
+  const inFlightKeysRef = useRef<Set<string>>(new Set());
+  const isWorkerRunningRef = useRef<boolean>(false);
+  const lastJobFinishedAtRef = useRef<number>(0);
+  const activePhotoKeyRef = useRef<string | null>(
+    photoSession?.preprocessed.photoKey ?? null
+  );
+  const browserCacheRef = useRef<Record<string, GeminiTryOnAuditResult>>({});
+  const sizingRef = useRef({ tbCm, bbKg, recommendedSize });
+  const localAutoRenderRef = useRef<boolean>(localAutoRender);
+
+  useEffect(() => {
+    browserCacheRef.current = browserCache;
+  }, [browserCache]);
+
+  useEffect(() => {
+    sizingRef.current = { tbCm, bbKg, recommendedSize };
+  }, [tbCm, bbKg, recommendedSize]);
+
+  useEffect(() => {
+    localAutoRenderRef.current = localAutoRender;
+  }, [localAutoRender]);
+
+  useEffect(() => {
+    activePhotoKeyRef.current = photoSession?.preprocessed.photoKey ?? null;
+  }, [photoSession]);
+
+  // Live elapsed-seconds ticker while browser VTON is actively rendering
+  useEffect(() => {
+    if (!activeRenderStartedAt) return;
+    const interval = window.setInterval(() => {
+      setElapsedSec(
+        Math.max(0, Math.floor((Date.now() - activeRenderStartedAt) / 1000))
+      );
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [activeRenderStartedAt]);
 
   const poseSkeletonUrl =
     showLandmarks &&
@@ -1618,6 +2623,10 @@ export default function FullBodyPhotoStage({
   const looks = curatedLooks ?? computedLooks;
   // Strictly slice to 2 curated looks across both the card list and sequential batch queue
   const displayedLooks = looks.slice(0, 2);
+  const displayedLooksRef = useRef<CuratedLookVariation[]>(displayedLooks);
+  useEffect(() => {
+    displayedLooksRef.current = displayedLooks;
+  }, [displayedLooks]);
 
   const hasRealPhoto = Boolean(
     photoSession &&
@@ -1625,12 +2634,357 @@ export default function FullBodyPhotoStage({
       photoSession.preprocessed?.imageBase64
   );
 
+  const syncBrowserQueuePositions = useCallback(() => {
+    const nextPos: Record<string, number> = {};
+    browserQueueRef.current.forEach((task, idx) => {
+      nextPos[task.cacheKey] = idx + 1;
+    });
+    setBrowserQueuePosMap(nextPos);
+  }, []);
+
+  /**
+   * Executes a single Look directly from the browser:
+   * 1. Fast (< 5s) `/api/gemini-tryon` styling audit + HF token bridge
+   * 2. High-res `768x1024` white-background full-outfit studio collage `Blob`
+   * 3. Primary `Kwai-Kolors/Kolors-Virtual-Try-On` (`/lo`, 180s timeout)
+   * 4. Secondary fallback `levihsu/OOTDiffusion` (`/process_dc` or `/process_hd` with `n_steps: 30`, 180s timeout)
+   * 5. Final perspective-aligned Footwear & Eyewear/Accessory compositing pass
+   */
+  const executeSingleBrowserLook = useCallback(
+    async (task: BrowserQueueTask): Promise<void> => {
+      const { look, session, cacheKey } = task;
+      const {
+        tbCm: curTb,
+        bbKg: curBb,
+        recommendedSize: curSize,
+      } = sizingRef.current;
+
+      inFlightKeysRef.current.add(cacheKey);
+      setBrowserLoadingMap((prev) => ({ ...prev, [cacheKey]: true }));
+      setElapsedSec(0);
+      setActiveRenderStartedAt(Date.now());
+      setBrowserErrorMap((prev) => {
+        if (!prev[cacheKey]) return prev;
+        const copy = { ...prev };
+        delete copy[cacheKey];
+        return copy;
+      });
+
+      const setCardLiveStatus = (text: string) => {
+        setLiveStatusMap((prev) => ({ ...prev, [cacheKey]: text }));
+      };
+
+      try {
+        // 1. Fast (< 5s) Server Gemini Styling Audit + HF Token Bridge
+        setCardLiveStatus(
+          "Menganalisis proporsi & pencahayaan via Gemini AI Stylist..."
+        );
+
+        const wornItems = [
+          look.atasan,
+          look.bawahan,
+          look.outer,
+          look.alasKaki,
+          look.aksesoris,
+        ].filter((g): g is GarmentItem => Boolean(g));
+
+        const formattedPayloadItems = wornItems.map((item) => ({
+          category: item.kategori,
+          name: item.nama,
+          color: getColorNameFromHex(item.warnaHex, item.warnaNama),
+          hex: item.warnaHex,
+          pattern: item.motif,
+        }));
+
+        const auditRes = await fetch("/api/gemini-tryon", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            imageBase64: session.preprocessed.imageBase64,
+            mimeType: session.preprocessed.mimeType,
+            items: formattedPayloadItems,
+            tb: curTb,
+            bb: curBb,
+            recommendedSize: curSize,
+          }),
+        });
+
+        const auditJson =
+          ((await auditRes.json().catch(() => ({}))) as Partial<
+            GeminiTryOnResponsePayload
+          > & { error?: string }) || {};
+
+        if (!auditRes.ok && auditJson.error) {
+          throw new Error(auditJson.error);
+        }
+
+        const fitScore =
+          typeof auditJson.fitScore === "number" &&
+          Number.isFinite(auditJson.fitScore)
+            ? Math.min(100, Math.max(0, Math.round(auditJson.fitScore)))
+            : 91;
+        const stylingVerdict =
+          typeof auditJson.stylingVerdict === "string" &&
+          auditJson.stylingVerdict.trim()
+            ? auditJson.stylingVerdict.trim()
+            : "Perpaduan atasan, outer, celana, sepatu, dan aksesoris tampak proporsional serta serasi dari ujung kepala hingga kaki.";
+        const lightingFilter =
+          typeof auditJson.lightingFilter === "string" &&
+          auditJson.lightingFilter.trim()
+            ? auditJson.lightingFilter.trim()
+            : "Cahaya Studio Alami Seimbang";
+        const fabricDrapeNote =
+          typeof auditJson.fabricDrapeNote === "string" &&
+          auditJson.fabricDrapeNote.trim()
+            ? auditJson.fabricDrapeNote.trim()
+            : `Jatuh kain ukuran ${curSize} menyesuaikan postur ${curTb} cm / ${curBb} kg dari bahu hingga mata kaki.`;
+        const hfToken =
+          typeof auditJson.hfToken === "string" ? auditJson.hfToken.trim() : "";
+
+        // 2. Prepare user full-body Blob + High-Res (768x1024) Full-Outfit Collage Blob
+        setCardLiveStatus(
+          "Menyiapkan kolase studio resolusi tinggi (768×1024)..."
+        );
+        const personFile = dataUrlToFile(
+          session.preprocessed.dataUrl,
+          "person-fullbody.jpg"
+        );
+        const garmentCollageFile =
+          await renderBrowserFullOutfitCollageBlob(look);
+
+        // 3. Primary Space: Kwai-Kolors/Kolors-Virtual-Try-On (180s / 3-minute timeout)
+        let rawVtonDataUrl: string | null = null;
+        let usedSource: TryOnImageSource = "kolors-vton";
+        let statusNote = "";
+        const spaceErrors: string[] = [];
+
+        setCardLiveStatus(
+          "Sedang merender kualitas maksimal via Kolors AI (±1–2 menit)..."
+        );
+
+        try {
+          rawVtonDataUrl = await withBrowserTimeout(
+            runKolorsBrowserVton({
+              personFile,
+              garmentFile: garmentCollageFile,
+              hfToken,
+            }),
+            BROWSER_SPACE_TIMEOUT_MS,
+            "Kolors AI"
+          );
+          usedSource = "kolors-vton";
+          statusNote =
+            "Transformasi fotorealistis berhasil dirender langsung via Kolors Virtual Try-On AI.";
+        } catch (kolorsErr: unknown) {
+          const kolorsReason =
+            kolorsErr instanceof Error ? kolorsErr.message : String(kolorsErr);
+          spaceErrors.push(`Kolors: ${kolorsReason.slice(0, 80)}`);
+
+          // 4. Secondary Fallback: levihsu/OOTDiffusion (`/process_dc` or `/process_hd`, `n_steps: 30`, 180s timeout)
+          setCardLiveStatus(
+            "Kolors AI sedang penuh — merender kualitas tinggi via OOTDiffusion HD (±1–2 menit)..."
+          );
+
+          try {
+            const ootdOut = await withBrowserTimeout(
+              runOotDiffusionBrowserVton({
+                personFile,
+                garmentFile: garmentCollageFile,
+                look,
+                hfToken,
+              }),
+              BROWSER_SPACE_TIMEOUT_MS,
+              "OOTDiffusion"
+            );
+            rawVtonDataUrl = ootdOut.imageDataUrl;
+            usedSource = "oot-diffusion";
+            statusNote = `Kolors AI sibuk — transformasi pakaian berhasil dirender oleh OOTDiffusion (${ootdOut.endpointUsed}, 30 langkah).`;
+          } catch (ootdErr: unknown) {
+            const ootdReason =
+              ootdErr instanceof Error ? ootdErr.message : String(ootdErr);
+            spaceErrors.push(`OOTDiffusion: ${ootdReason.slice(0, 80)}`);
+          }
+        }
+
+        if (!rawVtonDataUrl) {
+          const tokenNote = !hfToken ? "; HF_TOKEN kosong" : "";
+          throw new Error(
+            `Antrean GPU Hugging Face sedang penuh setelah menunggu hingga 3 menit (${spaceErrors.join("; ")}${tokenNote}). Silakan klik 🔄 Ulangi Render.`
+          );
+        }
+
+        // Ignore stale completion if user replaced photo mid-render
+        if (
+          activePhotoKeyRef.current &&
+          activePhotoKeyRef.current !== session.preprocessed.photoKey
+        ) {
+          return;
+        }
+
+        // 5. Final Head-to-Toe Footwear & Eyewear/Accessory Realism Compositing Pass
+        setCardLiveStatus(
+          "Menyelaraskan perspektif sepatu & kacamata dari kepala hingga kaki..."
+        );
+        const compositeImageUrl = await composeHeadToToeRealismPass({
+          vtonImageUrl: rawVtonDataUrl,
+          session,
+          look,
+          lightingFilter,
+          tryOnSource: usedSource,
+        }).catch(() => rawVtonDataUrl!);
+
+        const finalEntry: GeminiTryOnAuditResult = {
+          compositeImageUrl,
+          generatedImageUrl: rawVtonDataUrl,
+          tryOnSource: usedSource,
+          tryOnStatusNote: statusNote,
+          fitScore,
+          lightingFilter,
+          fabricDrapeNote,
+          stylingVerdict,
+        };
+
+        browserCacheRef.current = {
+          ...browserCacheRef.current,
+          [cacheKey]: finalEntry,
+        };
+        setBrowserCache((prev) => ({ ...prev, [cacheKey]: finalEntry }));
+        onChangeCardCompareMode(cacheKey, "ai");
+      } catch (err: unknown) {
+        const errMsg =
+          err instanceof Error
+            ? err.message
+            : "Gagal merender Virtual Try-On dari browser.";
+        setBrowserErrorMap((prev) => ({ ...prev, [cacheKey]: errMsg }));
+      } finally {
+        lastJobFinishedAtRef.current = Date.now();
+        inFlightKeysRef.current.delete(cacheKey);
+        setBrowserLoadingMap((prev) => ({ ...prev, [cacheKey]: false }));
+        setActiveRenderStartedAt(null);
+      }
+    },
+    [onChangeCardCompareMode]
+  );
+
+  // Sequential worker (`concurrency: 1` + 1000ms GPU breather between Looks)
+  const drainBrowserVtonQueue = useCallback(async () => {
+    if (isWorkerRunningRef.current) return;
+    isWorkerRunningRef.current = true;
+
+    try {
+      while (browserQueueRef.current.length > 0) {
+        const nextTask = browserQueueRef.current.shift()!;
+        syncBrowserQueuePositions();
+
+        if (
+          activePhotoKeyRef.current &&
+          nextTask.session.preprocessed.photoKey !== activePhotoKeyRef.current
+        ) {
+          continue;
+        }
+
+        if (!nextTask.forceRetry && browserCacheRef.current[nextTask.cacheKey]) {
+          onChangeCardCompareMode(nextTask.cacheKey, "ai");
+          continue;
+        }
+
+        if (lastJobFinishedAtRef.current > 0) {
+          const elapsed = Date.now() - lastJobFinishedAtRef.current;
+          if (elapsed < 1000) {
+            await new Promise<void>((r) =>
+              window.setTimeout(r, 1000 - elapsed)
+            );
+          }
+        }
+
+        if (
+          activePhotoKeyRef.current &&
+          nextTask.session.preprocessed.photoKey !== activePhotoKeyRef.current
+        ) {
+          continue;
+        }
+
+        await executeSingleBrowserLook(nextTask);
+      }
+    } finally {
+      isWorkerRunningRef.current = false;
+      syncBrowserQueuePositions();
+    }
+  }, [executeSingleBrowserLook, onChangeCardCompareMode, syncBrowserQueuePositions]);
+
+  const enqueueLookForSession = useCallback(
+    (
+      look: CuratedLookVariation,
+      session: FullBodyPhotoSession,
+      options?: { forceRetry?: boolean }
+    ) => {
+      if (!session.preprocessed.imageBase64) return;
+      const forceRetry = Boolean(options?.forceRetry);
+      const cacheKey = buildTryOnCacheKey(
+        session.preprocessed.photoKey,
+        look.id
+      );
+
+      if (!forceRetry && browserCacheRef.current[cacheKey]) {
+        const sig = (
+          browserCacheRef.current[cacheKey].generatedImageUrl ||
+          browserCacheRef.current[cacheKey].compositeImageUrl
+        ).slice(-36);
+        setTabOverrides((prev) => ({
+          ...prev,
+          [cacheKey]: { renderedSig: sig, mode: "ai" },
+        }));
+        onChangeCardCompareMode(cacheKey, "ai");
+        return;
+      }
+
+      if (
+        inFlightKeysRef.current.has(cacheKey) ||
+        browserQueueRef.current.some((t) => t.cacheKey === cacheKey)
+      ) {
+        return;
+      }
+
+      browserQueueRef.current.push({
+        look,
+        session,
+        cacheKey,
+        forceRetry,
+      });
+      syncBrowserQueuePositions();
+      void drainBrowserVtonQueue();
+    },
+    [drainBrowserVtonQueue, onChangeCardCompareMode, syncBrowserQueuePositions]
+  );
+
+  const handleRenderLookClick = (
+    look: CuratedLookVariation,
+    options?: { forceRetry?: boolean }
+  ) => {
+    if (!photoSession || !hasRealPhoto) return;
+    enqueueLookForSession(look, photoSession, options);
+  };
+
+  const mergedResultForKey = (
+    cacheKey: string
+  ): GeminiTryOnAuditResult | undefined =>
+    browserCache[cacheKey] ?? geminiTryOnCache[cacheKey];
+
+  const isKeyGenerating = (cacheKey: string): boolean =>
+    Boolean(browserLoadingMap[cacheKey] || loadingTryOnMap[cacheKey]);
+
+  const queuePosForKey = (cacheKey: string): number =>
+    browserQueuePosMap[cacheKey] ?? queuedTryOnMap?.[cacheKey] ?? 0;
+
+  const errorForKey = (cacheKey: string): string | undefined =>
+    browserErrorMap[cacheKey] ?? tryOnErrorMap[cacheKey];
+
   const displayedCompletedCount = photoSession
     ? displayedLooks.filter((look) =>
         Boolean(
-          geminiTryOnCache[
+          mergedResultForKey(
             buildTryOnCacheKey(photoSession.preprocessed.photoKey, look.id)
-          ]
+          )
         )
       ).length
     : 0;
@@ -1641,19 +2995,17 @@ export default function FullBodyPhotoStage({
           photoSession.preprocessed.photoKey,
           look.id
         );
-        return Boolean(loadingTryOnMap[ck]) || (queuedTryOnMap?.[ck] ?? 0) > 0;
+        return isKeyGenerating(ck) || queuePosForKey(ck) > 0;
       })
     : false;
 
   const isBatchRunning =
     Boolean(batchProgress?.isRunning) || isAnyDisplayedLookBusy;
 
-  // Sequential batch queue (`concurrency: 1` handled by parent queue worker) strictly for `displayedLooks` (max 2)
   const handleBatchGenerateTwoLooks = () => {
-    if (!hasRealPhoto || isAnalyzing || isBatchRunning) return;
-    void onGenerateAllLooks;
+    if (!photoSession || !hasRealPhoto || isAnalyzing || isBatchRunning) return;
     for (const look of displayedLooks) {
-      onRenderGeminiLook(look);
+      enqueueLookForSession(look, photoSession);
     }
   };
 
@@ -1690,71 +3042,6 @@ export default function FullBodyPhotoStage({
       cancelled = true;
     };
   }, [photoSession, showLandmarks]);
-
-  // Run High-Res Footwear & Eyewear Realism Pass whenever a VTON result arrives for any displayed Look
-  const displayedLookIdsKey = displayedLooks.map((l) => l.id).join("||");
-  useEffect(() => {
-    if (!hasRealPhoto || !photoSession) return;
-    let cancelled = false;
-
-    const tasks = looks.slice(0, 2).map(async (look) => {
-      const ck = buildTryOnCacheKey(
-        photoSession.preprocessed.photoKey,
-        look.id
-      );
-      const audit = geminiTryOnCache[ck];
-      const rawVtonUrl = audit?.generatedImageUrl || audit?.compositeImageUrl;
-      if (!audit || !rawVtonUrl) return;
-
-      const finishKey = `${ck}::${rawVtonUrl.slice(-48)}::${look.alasKaki?.id ?? "-"}::${look.aksesoris?.id ?? "-"}`;
-      if (headToToeMap[finishKey]) return;
-
-      try {
-        const finishedUrl = await composeHeadToToeRealismPass({
-          vtonImageUrl: rawVtonUrl,
-          session: photoSession,
-          look,
-          lightingFilter: audit.lightingFilter,
-          tryOnSource: audit.tryOnSource,
-        });
-        if (!cancelled) {
-          setHeadToToeMap((prev) =>
-            prev[finishKey] ? prev : { ...prev, [finishKey]: finishedUrl }
-          );
-        }
-      } catch {
-        if (!cancelled) {
-          setHeadToToeMap((prev) =>
-            prev[finishKey] ? prev : { ...prev, [finishKey]: rawVtonUrl }
-          );
-        }
-      }
-    });
-
-    void Promise.all(tasks);
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    hasRealPhoto,
-    photoSession,
-    geminiTryOnCache,
-    displayedLookIdsKey,
-    looks,
-    headToToeMap,
-  ]);
-
-  const resolveFinishedAiImage = (
-    cacheKey: string,
-    look: CuratedLookVariation,
-    audit: GeminiTryOnAuditResult | undefined
-  ): string | undefined => {
-    if (!audit) return undefined;
-    const rawVtonUrl = audit.generatedImageUrl || audit.compositeImageUrl;
-    if (!rawVtonUrl) return undefined;
-    const finishKey = `${cacheKey}::${rawVtonUrl.slice(-48)}::${look.alasKaki?.id ?? "-"}::${look.aksesoris?.id ?? "-"}`;
-    return headToToeMap[finishKey] ?? rawVtonUrl;
-  };
 
   const runPreprocessAndPoseDetection = async (
     source: File | string,
@@ -1833,19 +3120,34 @@ export default function FullBodyPhotoStage({
           : buildFallbackProportionalLandmarks();
 
       const poseNote = hasAccuratePose
-        ? "MediaPipe PoseLandmarker mendeteksi mata, bahu, hingga mata kaki — siap merender transformasi ujung kepala hingga kaki!"
+        ? "MediaPipe PoseLandmarker mendeteksi mata, bahu, hingga mata kaki — siap merender langsung ke GPU AI (batas tunggu hingga 3 menit)!"
         : isDemoSilhouette
           ? "Siluet studio full-body dimuat — siap menguji transformasi Full-Body AI pada 2 Look Utama."
           : "Titik pose memakai penyelarasan proporsional otomatis. Unggah foto seluruh badan dari kepala hingga kaki untuk hasil optimal.";
 
-      onPhotoSessionChange({
+      const nextSession: FullBodyPhotoSession = {
         preprocessed,
         rawPoseLandmarks: detectedRawLandmarks,
         overlayLandmarks,
         poseValidation,
         poseNote,
         isDemoSilhouette,
-      });
+      };
+
+      // Clear stale browser queue items from any previous photo
+      activePhotoKeyRef.current = preprocessed.photoKey;
+      browserQueueRef.current = browserQueueRef.current.filter(
+        (t) => t.session.preprocessed.photoKey === preprocessed.photoKey
+      );
+      syncBrowserQueuePositions();
+
+      onPhotoSessionChange(nextSession);
+
+      if (localAutoRenderRef.current && !isDemoSilhouette) {
+        for (const look of displayedLooksRef.current.slice(0, 2)) {
+          enqueueLookForSession(look, nextSession);
+        }
+      }
     } finally {
       setIsAnalyzing(false);
     }
@@ -1882,21 +3184,26 @@ export default function FullBodyPhotoStage({
     look: CuratedLookVariation,
     cacheKey: string
   ) => {
-    void onOpenLightbox;
     setInternalLightbox({ look, cacheKey });
     setLightboxSliderPct(50);
   };
 
   const activeModalData = useMemo(() => {
     if (!internalLightbox || !photoSession) return null;
-    const audit = geminiTryOnCache[internalLightbox.cacheKey];
+    const audit =
+      browserCache[internalLightbox.cacheKey] ??
+      geminiTryOnCache[internalLightbox.cacheKey];
     if (!audit) return null;
     const look = internalLightbox.look;
-    const rawVtonUrl = audit.generatedImageUrl || audit.compositeImageUrl;
-    const finishKey = `${internalLightbox.cacheKey}::${rawVtonUrl.slice(-48)}::${look.alasKaki?.id ?? "-"}::${look.aksesoris?.id ?? "-"}`;
-    const finishedAiUrl = headToToeMap[finishKey] ?? rawVtonUrl;
-    const isModalLoading = Boolean(loadingTryOnMap[internalLightbox.cacheKey]);
-    const modalQueuePos = queuedTryOnMap?.[internalLightbox.cacheKey] ?? 0;
+    const finishedAiUrl = audit.compositeImageUrl || audit.generatedImageUrl;
+    const isModalLoading = Boolean(
+      browserLoadingMap[internalLightbox.cacheKey] ||
+        loadingTryOnMap[internalLightbox.cacheKey]
+    );
+    const modalQueuePos =
+      browserQueuePosMap[internalLightbox.cacheKey] ??
+      queuedTryOnMap?.[internalLightbox.cacheKey] ??
+      0;
 
     const modalItems = [
       { label: "Atasan", item: look.atasan },
@@ -1921,9 +3228,11 @@ export default function FullBodyPhotoStage({
   }, [
     internalLightbox,
     photoSession,
+    browserCache,
     geminiTryOnCache,
-    headToToeMap,
+    browserLoadingMap,
     loadingTryOnMap,
+    browserQueuePosMap,
     queuedTryOnMap,
   ]);
 
@@ -1937,13 +3246,13 @@ export default function FullBodyPhotoStage({
         className="hidden"
       />
 
-      {/* Upload / Header Action Card (flex-col header + flex-wrap action row) */}
+      {/* Upload / Header Action Card */}
       <div className="rounded-2xl bg-white border border-[#E2E8F0] p-4 sm:p-5 space-y-4">
         <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-2 w-full">
             <div className="flex flex-wrap items-center gap-2">
               <span className="rounded-full px-3 py-1 inline-block w-fit bg-[#0F5132]/10 text-[#0F5132] text-[11px] font-bold">
-                ✨ Full-Body AI Kualitas Tinggi • 2 Look Utama
+                ✨ Koneksi Langsung GPU AI (Hingga 3 Menit) • 2 Look Utama
               </span>
 
               {hasRealPhoto && photoSession?.preprocessed.wasEnhanced && (
@@ -1957,7 +3266,7 @@ export default function FullBodyPhotoStage({
               Transformasi Fotorealistis Ujung Kepala hingga Kaki (Head-to-Toe)
             </h3>
             <p className="text-xs text-slate-500 leading-relaxed w-full">
-              Memadukan kolase studio resolusi tinggi (768×1024) pada mesin Virtual Try-On berlapis (CatVTON, Kolors &amp; IDM-VTON) untuk mengganti outer, atasan, dan celana, dilengkapi penyelarasan perspektif sepatu serta kacamata.
+              Terhubung langsung dari browser ke Hugging Face GPU (Kolors Virtual Try-On &amp; OOTDiffusion HD dengan batas tunggu leluasa 3 menit tanpa terpotong server), lengkap dengan penyelarasan perspektif sepatu &amp; kacamata.
             </p>
           </div>
 
@@ -1993,7 +3302,7 @@ export default function FullBodyPhotoStage({
               title={
                 !hasRealPhoto
                   ? "Silakan unggah foto full-body asli terlebih dahulu"
-                  : "Render berurutan 2 Look Utama secara otomatis (concurrency: 1)"
+                  : "Render berurutan 2 Look Utama secara otomatis (concurrency: 1, batas tunggu 3 menit/Look)"
               }
               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#0F5132] to-[#059669] hover:from-[#0c4128] hover:to-[#0F5132] disabled:opacity-55 disabled:cursor-not-allowed text-white text-xs font-bold whitespace-nowrap shadow-xs transition-all cursor-pointer"
             >
@@ -2010,19 +3319,15 @@ export default function FullBodyPhotoStage({
               )}
             </button>
 
-            {onAutoRenderOnUploadChange && (
-              <label className="inline-flex items-center gap-2 px-2.5 py-2 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] font-semibold text-slate-600 hover:text-[#0F172A] select-none cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={Boolean(autoRenderOnUpload)}
-                  onChange={(e) =>
-                    onAutoRenderOnUploadChange(e.target.checked)
-                  }
-                  className="w-3.5 h-3.5 rounded border-slate-300 accent-[#0F5132] cursor-pointer shrink-0"
-                />
-                <span>Otomatis render 2 Look saat foto diunggah</span>
-              </label>
-            )}
+            <label className="inline-flex items-center gap-2 px-2.5 py-2 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] font-semibold text-slate-600 hover:text-[#0F172A] select-none cursor-pointer">
+              <input
+                type="checkbox"
+                checked={localAutoRender}
+                onChange={(e) => setLocalAutoRender(e.target.checked)}
+                className="w-3.5 h-3.5 rounded border-slate-300 accent-[#0F5132] cursor-pointer shrink-0"
+              />
+              <span>Otomatis render 2 Look saat foto diunggah</span>
+            </label>
           </div>
 
           {!hasRealPhoto && (
@@ -2095,7 +3400,8 @@ export default function FullBodyPhotoStage({
             </span>
             {photoSession && (
               <span className="px-2.5 py-1 rounded-full bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] font-medium text-slate-500">
-                {photoSession.preprocessed.width}×{photoSession.preprocessed.height}px • JPEG 80%
+                {photoSession.preprocessed.width}×
+                {photoSession.preprocessed.height}px • JPEG 80%
               </span>
             )}
           </div>
@@ -2127,7 +3433,8 @@ export default function FullBodyPhotoStage({
               Ketuk di sini untuk memilih foto berdiri seluruh badan (Full-Body)
             </p>
             <p className="text-xs text-slate-500 leading-relaxed">
-              Sambil memilih foto, Anda sudah dapat memeriksa pratinjau <strong>👕 Desain Outfit 2D</strong> untuk 2 Look Utama di bawah ini.
+              Sambil memilih foto, Anda sudah dapat memeriksa pratinjau{" "}
+              <strong>👕 Desain Outfit 2D</strong> untuk 2 Look Utama di bawah ini.
             </p>
           </div>
         </div>
@@ -2136,7 +3443,6 @@ export default function FullBodyPhotoStage({
       {/* 2 HIGH-IMPACT CURATED OUTFIT LOOKS GALLERY */}
       {!isAnalyzing && displayedLooks.length > 0 && (
         <div className="space-y-4">
-          {/* Pose Status Row (shown once a real photo is uploaded) */}
           {hasRealPhoto && photoSession && (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2 px-1">
@@ -2192,29 +3498,22 @@ export default function FullBodyPhotoStage({
                     )
                   : `preview-${look.id}`;
               const cachedAiResult = hasRealPhoto
-                ? geminiTryOnCache[cacheKey]
+                ? mergedResultForKey(cacheKey)
                 : undefined;
-              const finishedAiImageUrl = resolveFinishedAiImage(
-                cacheKey,
-                look,
-                cachedAiResult
-              );
-              const renderedSig = cachedAiResult
-                ? (
-                    cachedAiResult.generatedImageUrl ||
-                    cachedAiResult.compositeImageUrl
-                  ).slice(-36)
+              const finishedAiImageUrl =
+                cachedAiResult?.compositeImageUrl ||
+                cachedAiResult?.generatedImageUrl;
+              const renderedSig = finishedAiImageUrl
+                ? finishedAiImageUrl.slice(-36)
                 : "";
 
-              const isGenerating =
-                hasRealPhoto && Boolean(loadingTryOnMap[cacheKey]);
-              const queuePosition = hasRealPhoto
-                ? (queuedTryOnMap?.[cacheKey] ?? 0)
-                : 0;
+              const isGenerating = hasRealPhoto && isKeyGenerating(cacheKey);
+              const queuePosition = hasRealPhoto ? queuePosForKey(cacheKey) : 0;
               const isQueued = !isGenerating && queuePosition > 0;
-              const cardError = hasRealPhoto
-                ? tryOnErrorMap[cacheKey]
-                : undefined;
+              const cardError = hasRealPhoto ? errorForKey(cacheKey) : undefined;
+              const liveStatus =
+                liveStatusMap[cacheKey] ||
+                "Sedang merender kualitas maksimal via Kolors AI (±1–2 menit)...";
 
               // Default to "2d" ("👕 Desain Outfit 2D") before AI rendering finishes,
               // and automatically switch to "ai" ("✨ Foto Realistis AI") once rendered!
@@ -2309,7 +3608,7 @@ export default function FullBodyPhotoStage({
                             }));
                             onChangeCardCompareMode(cacheKey, "ai");
                           } else if (hasRealPhoto && !isGenerating && !isQueued) {
-                            onRenderGeminiLook(look);
+                            handleRenderLookClick(look);
                           }
                         }}
                         title={
@@ -2428,22 +3727,24 @@ export default function FullBodyPhotoStage({
                           <span>Antrean Render AI #{queuePosition}</span>
                         </div>
                         <p className="text-[11px] text-slate-100 leading-snug max-w-[15rem]">
-                          Diproses berurutan (concurrency: 1) demi menjaga kualitas penuh GPU AI...
+                          Diproses satu per satu (concurrency: 1) untuk menjaga kualitas maksimal GPU AI...
                         </p>
                       </div>
                     )}
 
-                    {/* Active High-Fidelity Full-Body VTON Rendering Overlay */}
+                    {/* Active 3-Minute Browser VTON Rendering Overlay with Live Status */}
                     {isGenerating && (
-                      <div className="absolute inset-0 bg-slate-900/65 backdrop-blur-[2px] flex flex-col items-center justify-center p-4 text-center gap-2.5 text-white z-20">
+                      <div className="absolute inset-0 bg-slate-900/68 backdrop-blur-[2px] flex flex-col items-center justify-center p-4 text-center gap-2.5 text-white z-20">
                         <Loader2 className="w-7 h-7 text-[#10B981] animate-spin" />
-                        <p className="text-xs font-bold">
-                          Merender Kualitas Tinggi Head-to-Toe AI...
+                        <p className="text-xs font-bold leading-snug max-w-[17rem]">
+                          {liveStatus}
                         </p>
-                        <p className="text-[11px] text-slate-200 leading-snug max-w-[16.5rem]">
-                          Mengganti lapisan outer, atasan &amp; celana ukuran{" "}
-                          {recommendedSize} serta menyelaraskan sepatu &amp; kacamata...
-                        </p>
+                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 border border-white/20 text-[10px] font-semibold text-[#A7F3D0]">
+                          <Clock className="w-3 h-3 shrink-0" />
+                          <span>
+                            Waktu berjalan: {formatElapsedId(elapsedSec)} • Batas leluasa 3 menit
+                          </span>
+                        </div>
                       </div>
                     )}
 
@@ -2563,7 +3864,7 @@ export default function FullBodyPhotoStage({
                             type="button"
                             disabled={!hasRealPhoto || isGenerating || isQueued}
                             onClick={() =>
-                              onRenderGeminiLook(look, { forceRetry: true })
+                              handleRenderLookClick(look, { forceRetry: true })
                             }
                             className="w-full py-2.5 px-3 rounded-xl bg-white hover:bg-rose-50 disabled:opacity-55 disabled:cursor-not-allowed border border-rose-300 text-rose-950 text-xs font-bold whitespace-nowrap transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
                           >
@@ -2573,7 +3874,7 @@ export default function FullBodyPhotoStage({
                           <button
                             type="button"
                             disabled={!hasRealPhoto || isGenerating || isQueued}
-                            onClick={() => onRenderGeminiLook(look)}
+                            onClick={() => handleRenderLookClick(look)}
                             className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#0F5132] to-[#116943] hover:from-[#0c4128] hover:to-[#0F5132] disabled:opacity-55 disabled:cursor-not-allowed text-white text-xs font-bold whitespace-nowrap shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                           >
                             {isGenerating ? (
@@ -2609,9 +3910,9 @@ export default function FullBodyPhotoStage({
                             type="button"
                             disabled={!hasRealPhoto || isGenerating || isQueued}
                             onClick={() =>
-                              onRenderGeminiLook(look, { forceRetry: true })
+                              handleRenderLookClick(look, { forceRetry: true })
                             }
-                            title="Render ulang Look ini di GPU AI"
+                            title="Render ulang Look ini langsung ke GPU AI"
                             className="w-full py-2 px-3 rounded-xl bg-[#F8FAFC] hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed border border-[#E2E8F0] text-slate-700 text-xs font-bold whitespace-nowrap transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                           >
                             {isGenerating ? (
@@ -2675,7 +3976,6 @@ export default function FullBodyPhotoStage({
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-4xl rounded-3xl bg-white border border-[#E2E8F0] shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
           >
-            {/* Modal Header */}
             <div className="px-4 sm:px-6 py-4 border-b border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -2735,11 +4035,9 @@ export default function FullBodyPhotoStage({
               </div>
             </div>
 
-            {/* Modal Body */}
             <div className="p-4 sm:p-6 overflow-y-auto space-y-4 bg-white">
               {lightboxMode === "side-by-side" ? (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {/* BEFORE: FOTO ASLI */}
                   <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] overflow-hidden flex flex-col">
                     <div className="px-3.5 py-2 border-b border-[#E2E8F0] bg-white flex items-center justify-between">
                       <span className="text-xs font-bold text-slate-700">
@@ -2759,7 +4057,6 @@ export default function FullBodyPhotoStage({
                     </div>
                   </div>
 
-                  {/* AFTER: HASIL AI HEAD-TO-TOE */}
                   <div className="rounded-2xl border border-[#10B981]/45 bg-[#ECFDF5]/30 overflow-hidden flex flex-col">
                     <div className="px-3.5 py-2 border-b border-[#10B981]/30 bg-[#ECFDF5] flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#0F5132]">
@@ -2792,7 +4089,6 @@ export default function FullBodyPhotoStage({
                   </div>
                 </div>
               ) : (
-                /* INTERACTIVE SPLIT SLIDER VIEW */
                 <div className="space-y-3">
                   <div className="relative h-88 sm:h-[420px] rounded-2xl border border-[#E2E8F0] bg-slate-100 overflow-hidden select-none">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -2850,7 +4146,6 @@ export default function FullBodyPhotoStage({
                 </div>
               )}
 
-              {/* Outfit Layer Chips + Styling Verdict */}
               <div className="rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center gap-2">
                   {activeModalData.modalItems.map(({ label, item }) => (
@@ -2881,7 +4176,6 @@ export default function FullBodyPhotoStage({
               </div>
             </div>
 
-            {/* Modal Footer */}
             <div className="px-4 sm:px-6 py-3.5 border-t border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2.5">
               <button
                 type="button"
@@ -2899,7 +4193,7 @@ export default function FullBodyPhotoStage({
                     activeModalData.modalQueuePos > 0
                   }
                   onClick={() =>
-                    onRenderGeminiLook(activeModalData.look, {
+                    handleRenderLookClick(activeModalData.look, {
                       forceRetry: true,
                     })
                   }
