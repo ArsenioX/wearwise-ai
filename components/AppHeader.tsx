@@ -28,7 +28,7 @@ const NAV_ITEMS: {
   { id: "lemari", label: "Lemari Digital", icon: Shirt },
   { id: "stylist", label: "AI Stylist", icon: Sparkles },
   { id: "studio3d", label: "3D Studio", icon: Layers },
-  { id: "shopping", label: "Smart Shopping", icon: ShoppingBag },
+  { id: "shopping", label: "Purchase Advisor", icon: ShoppingBag },
 ];
 
 export function WeatherIcon({

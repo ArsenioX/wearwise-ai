@@ -24,6 +24,7 @@ import {
   type WeatherCondition,
 } from "@/context/WardrobeContext";
 import { type GarmentSizeLabel } from "@/lib/bodyProfile";
+import { getGarmentPhotoUrl } from "@/lib/garmentPhotos";
 import { parseStylistPrompt, solveOutfits } from "@/lib/stylistEngine";
 import { type Point2D } from "@/lib/poseOutfitOverlay";
 import {
@@ -130,150 +131,16 @@ const POSE_MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
 
 /**
- * Maps each garment item strictly by name/category/color to its exact real studio
- * product photo in `/public/garments/*.jpg` (never `.jpeg` or `.avif`).
+ * Maps each garment item strictly 1-to-1 to its exact real studio product photo
+ * in `/public/garments/*.jpg`, or returns `null` if unmatched (never falls back to blazer).
  */
 export function mapGarmentToStudioPhotoUrl(
-  item: Pick<GarmentItem, "nama" | "kategori" | "warnaNama" | "warnaHex">
-): string {
-  const n = (item.nama || "").toLowerCase();
-  const cat = (item.kategori || "").toLowerCase();
-  const col = `${item.warnaNama || ""} ${item.warnaHex || ""}`.toLowerCase();
-  const combined = `${n} ${col}`;
-
-  // Blazer / Outer Abu-Abu -> /garments/garment-1%20(1).jpg
-  if (
-    cat === "outer" ||
-    cat.includes("outer") ||
-    n.includes("blazer") ||
-    n.includes("jaket") ||
-    n.includes("bomber") ||
-    n.includes("hoodie") ||
-    n.includes("kardigan") ||
-    n.includes("cardigan")
-  ) {
-    return "/garments/garment-1%20(1).jpg";
+  item: Pick<GarmentItem, "nama" | "kategori" | "warnaNama" | "warnaHex"> & {
+    fotoUrl?: string;
+    gunakanFotoAsli?: boolean;
   }
-
-  // Bawahan / Pants / Shorts
-  if (
-    cat === "bawahan" ||
-    cat.includes("bottom") ||
-    n.includes("celana") ||
-    n.includes("chino") ||
-    n.includes("jeans") ||
-    n.includes("denim") ||
-    n.includes("short")
-  ) {
-    // Celana Pendek -> /garments/garment-1%20(12).jpg
-    if (n.includes("pendek") || n.includes("short")) {
-      return "/garments/garment-1%20(12).jpg";
-    }
-    // Celana Chino Cream / Beige -> /garments/garment-1%20(2).jpg
-    if (
-      n.includes("chino") ||
-      combined.includes("cream") ||
-      combined.includes("krem") ||
-      combined.includes("beige")
-    ) {
-      return "/garments/garment-1%20(2).jpg";
-    }
-    // Celana Jeans Light Blue -> /garments/garment-1%20(16).jpg
-    if (
-      combined.includes("light blue") ||
-      combined.includes("biru muda") ||
-      combined.includes("light denim")
-    ) {
-      return "/garments/garment-1%20(16).jpg";
-    }
-    // Celana Jeans Hitam (or Celana Bahan Hitam) -> /garments/garment-1%20(15).jpg
-    if (combined.includes("hitam") || combined.includes("black")) {
-      return "/garments/garment-1%20(15).jpg";
-    }
-    // Celana Jeans Dark Blue -> /garments/garment-1%20(5).jpg
-    if (
-      n.includes("jeans") ||
-      n.includes("denim") ||
-      combined.includes("dark blue") ||
-      combined.includes("biru") ||
-      combined.includes("navy")
-    ) {
-      return "/garments/garment-1%20(5).jpg";
-    }
-    return "/garments/garment-1%20(2).jpg";
-  }
-
-  // Alas Kaki / Footwear
-  if (
-    cat === "alas kaki" ||
-    cat.includes("footwear") ||
-    cat.includes("shoe") ||
-    n.includes("sneaker") ||
-    n.includes("sepatu") ||
-    n.includes("sandal") ||
-    n.includes("slide")
-  ) {
-    // Sandal Slide Hitam -> /garments/garment-1%20(3).jpg
-    if (n.includes("sandal") || n.includes("slide")) {
-      return "/garments/garment-1%20(3).jpg";
-    }
-    // Sneakers Putih Sport -> /garments/garment-1%20(14).jpg
-    if (n.includes("sport") || n.includes("running") || n.includes("lari")) {
-      return "/garments/garment-1%20(14).jpg";
-    }
-    // Sneakers Putih Klasik -> /garments/garment-1%20(6).jpg
-    if (n.includes("sneaker") || n.includes("sepatu")) {
-      return "/garments/garment-1%20(6).jpg";
-    }
-    return "/garments/garment-1%20(1).jpg";
-  }
-
-  // Atasan / Tops
-  if (
-    cat === "atasan" ||
-    cat.includes("top") ||
-    n.includes("kemeja") ||
-    n.includes("oxford") ||
-    n.includes("kaos") ||
-    n.includes("polo") ||
-    n.includes("t-shirt") ||
-    n.includes("tee")
-  ) {
-    // Kemeja Oxford Putih -> /garments/garment-1%20(4).jpg
-    if (n.includes("kemeja") || n.includes("oxford") || n.includes("flanel")) {
-      return "/garments/garment-1%20(4).jpg";
-    }
-    // Kaos Polo Putih -> /garments/garment-1%20(8).jpg
-    if (n.includes("polo")) {
-      return "/garments/garment-1%20(8).jpg";
-    }
-    // Kaos Oversized Hitam -> /garments/garment-1%20(10).jpg
-    if (
-      n.includes("oversized") ||
-      combined.includes("hitam") ||
-      combined.includes("black")
-    ) {
-      return "/garments/garment-1%20(10).jpg";
-    }
-    // Kaos Abu-Abu -> /garments/garment-1%20(7).jpg
-    if (
-      combined.includes("abu") ||
-      combined.includes("grey") ||
-      combined.includes("gray") ||
-      combined.includes("slate") ||
-      combined.includes("charcoal")
-    ) {
-      return "/garments/garment-1%20(7).jpg";
-    }
-    // Kaos Putih -> /garments/garment-1%20(9).jpg
-    if (combined.includes("putih") || combined.includes("white")) {
-      return "/garments/garment-1%20(9).jpg";
-    }
-    return "/garments/garment-1%20(4).jpg";
-  }
-
-  // Fallback for any other item (e.g., accessories) -> /garments/garment-1%20(1).jpg
-  return "/garments/garment-1%20(1).jpg";
+): string | null {
+  return getGarmentPhotoUrl(item);
 }
 
 function buildFallbackProportionalLandmarks(): RawPoseLandmark[] {
@@ -395,26 +262,28 @@ export function buildTwoCuratedLooks(
   items: GarmentItem[],
   cuacaAktif: WeatherCondition
 ): CuratedLookVariation[] {
+  const verifiedItems = items.filter((i) => getGarmentPhotoUrl(i) !== null);
+
   const scenarioPrompts = [
     {
       judul: "Smart Casual / Semi-Formal",
       prompt:
         "Presentasi kuliah atau rapat kantor di ruangan ber-AC, gaya smart casual rapi, tanpa belanja",
-      preferAccKeyword: "jam",
     },
     {
       judul: "Streetwear / Kasual Harian",
       prompt:
         "Hangout santai jalan siang cerah, gaya kasual streetwear nyaman, tanpa belanja",
-      preferAccKeyword: "kacamata",
     },
   ];
 
-  const AccessoriesPool = items.filter((i) => i.kategori === "Aksesoris");
-  const ShoesPool = items.filter((i) => i.kategori === "Alas Kaki");
-  const TopsPool = items.filter((i) => i.kategori === "Atasan");
-  const BottomsPool = items.filter((i) => i.kategori === "Bawahan");
-  const OutersPool = items.filter((i) => i.kategori === "Outer");
+  const AccessoriesPool = verifiedItems.filter(
+    (i) => i.kategori === "Aksesoris"
+  );
+  const ShoesPool = verifiedItems.filter((i) => i.kategori === "Alas Kaki");
+  const TopsPool = verifiedItems.filter((i) => i.kategori === "Atasan");
+  const BottomsPool = verifiedItems.filter((i) => i.kategori === "Bawahan");
+  const OutersPool = verifiedItems.filter((i) => i.kategori === "Outer");
 
   const results: CuratedLookVariation[] = [];
   const usedTopIds = new Set<string>();
@@ -425,7 +294,7 @@ export function buildTwoCuratedLooks(
     if (results.length >= 2) break;
     const sc = scenarioPrompts[idx];
     const ctx = parseStylistPrompt(sc.prompt, cuacaAktif);
-    const solved = solveOutfits(ctx, items);
+    const solved = solveOutfits(ctx, verifiedItems);
 
     const candidate =
       solved.solusi.find(
@@ -438,17 +307,15 @@ export function buildTwoCuratedLooks(
       });
 
     if (candidate) {
+      const rawAcc = candidate.aksesoris ?? AccessoriesPool[0] ?? null;
       const matchedAcc =
-        AccessoriesPool.find((a) =>
-          a.nama.toLowerCase().includes(sc.preferAccKeyword)
-        ) ??
-        candidate.aksesoris ??
-        AccessoriesPool[0] ??
-        null;
-      const matchedShoe =
+        rawAcc && getGarmentPhotoUrl(rawAcc) ? rawAcc : null;
+      const rawShoe =
         candidate.alasKaki ??
         ShoesPool[idx % Math.max(1, ShoesPool.length)] ??
         null;
+      const matchedShoe =
+        rawShoe && getGarmentPhotoUrl(rawShoe) ? rawShoe : null;
 
       const sig = `${candidate.atasan.id}|${candidate.bawahan.id}|${candidate.outer?.id ?? "-"}`;
       usedCoreSigs.add(sig);
@@ -462,7 +329,10 @@ export function buildTwoCuratedLooks(
         skor: candidate.skor,
         atasan: candidate.atasan,
         bawahan: candidate.bawahan,
-        outer: candidate.outer,
+        outer:
+          candidate.outer && getGarmentPhotoUrl(candidate.outer)
+            ? candidate.outer
+            : null,
         alasKaki: matchedShoe,
         aksesoris: matchedAcc,
       });
@@ -482,14 +352,10 @@ export function buildTwoCuratedLooks(
       fallbackIdx === 0 && OutersPool.length > 0 ? OutersPool[0] : null;
     const shoe =
       ShoesPool.length > 0 ? ShoesPool[fallbackIdx % ShoesPool.length] : null;
-    const eyewearAcc = AccessoriesPool.find((a) =>
-      a.nama.toLowerCase().includes("kacamata")
-    );
-    const acc =
-      results.length === 1 && eyewearAcc
-        ? eyewearAcc
-        : (AccessoriesPool[fallbackIdx % Math.max(1, AccessoriesPool.length)] ??
-          null);
+    const rawAcc =
+      AccessoriesPool[fallbackIdx % Math.max(1, AccessoriesPool.length)] ??
+      null;
+    const acc = rawAcc && getGarmentPhotoUrl(rawAcc) ? rawAcc : null;
 
     const sig = `${top.id}|${bottom.id}|${outer?.id ?? "-"}`;
     fallbackIdx += 1;
@@ -530,7 +396,8 @@ function RealStudioGarmentCard({
   item: GarmentItem;
   compact?: boolean;
 }) {
-  const imgSrc = mapGarmentToStudioPhotoUrl(item);
+  const imgSrc = getGarmentPhotoUrl(item);
+  if (!imgSrc) return null;
 
   if (compact) {
     return (
@@ -639,7 +506,8 @@ function OutfitRealProductBoard({
     look.bawahan ? { label: "Celana", item: look.bawahan } : null,
     look.alasKaki ? { label: "Sepatu", item: look.alasKaki } : null,
   ].filter(
-    (entry): entry is { label: string; item: GarmentItem } => Boolean(entry)
+    (entry): entry is { label: string; item: GarmentItem } =>
+      Boolean(entry && getGarmentPhotoUrl(entry.item))
   );
 
   return (
@@ -967,7 +835,7 @@ export default function FullBodyPhotoStage({
       { label: "Aksesoris", item: look.aksesoris },
     ].filter(
       (entry): entry is { label: string; item: GarmentItem } =>
-        Boolean(entry.item)
+        Boolean(entry.item && getGarmentPhotoUrl(entry.item))
     );
 
     return {
@@ -1299,7 +1167,7 @@ export default function FullBodyPhotoStage({
                 { label: "Aksesoris", item: look.aksesoris },
               ].filter(
                 (entry): entry is { label: string; item: GarmentItem } =>
-                  Boolean(entry.item)
+                  Boolean(entry.item && getGarmentPhotoUrl(entry.item))
               );
 
               return (

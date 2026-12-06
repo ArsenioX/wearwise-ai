@@ -16,8 +16,8 @@ import {
   Award,
   Info,
 } from "lucide-react";
-import GarmentIllustration from "@/components/GarmentIllustration";
 import { WeatherIcon } from "@/components/AppHeader";
+import { getGarmentPhotoUrl } from "@/lib/garmentPhotos";
 import {
   useWardrobe,
   FORMALITY_LABELS,
@@ -54,7 +54,7 @@ const SCENARIO_PRESETS: ScenarioPreset[] = [
   {
     id: "preset-hangout",
     judul: "Hangout Siang Terik",
-    tag: "Pakai Kacamata UV & Kasual",
+    tag: "Kasual Streetwear • Santai",
     prompt: "Hangout santai siang terik, gaya kasual streetwear",
   },
   {
@@ -98,7 +98,13 @@ export default function AIStylistTab() {
     }, 3500);
   };
 
-  // Compute deterministic solver output whenever submittedPrompt, cuacaAktif, items, or relaxLevel changes
+  // Filter to items with a valid 1-to-1 studio or user-uploaded photo
+  const photoVerifiedItems = useMemo(
+    () => items.filter((item) => getGarmentPhotoUrl(item) !== null),
+    [items]
+  );
+
+  // Compute deterministic solver output whenever submittedPrompt, cuacaAktif, photoVerifiedItems, or relaxLevel changes
   const hasilSolver: SolverResult | null = useMemo(() => {
     if (!submittedPrompt || !submittedPrompt.trim()) return null;
     const baseContext = parseStylistPrompt(submittedPrompt, cuacaAktif);
@@ -106,8 +112,8 @@ export default function AIStylistTab() {
       relaxLevel > 0
         ? relaxStylistContext(baseContext, relaxLevel)
         : baseContext;
-    return solveOutfits(activeContext, items);
-  }, [submittedPrompt, cuacaAktif, items, relaxLevel]);
+    return solveOutfits(activeContext, photoVerifiedItems);
+  }, [submittedPrompt, cuacaAktif, photoVerifiedItems, relaxLevel]);
 
   const jsonOutputPreview = useMemo(() => {
     if (!hasilSolver) return "";
@@ -257,7 +263,7 @@ export default function AIStylistTab() {
             </h1>
             <p className="text-sm text-slate-600 leading-relaxed">
               Ceritakan agenda, suasana cuaca, atau preferensi gaya Anda dalam bahasa sehari-hari. Sistem mengekstrak konteks terstruktur dan menyusun kombinasi terbaik dari{" "}
-              <strong className="text-[#0F172A]">{items.length} koleksi Lemari Digital</strong>{" "}
+              <strong className="text-[#0F172A]">{photoVerifiedItems.length} koleksi Lemari Digital</strong>{" "}
               terlebih dahulu.
             </p>
           </div>
@@ -660,73 +666,68 @@ export default function AIStylistTab() {
                     </div>
                   </div>
 
-                  {/* Garment SVG Visual Composition Grid */}
+                  {/* Real Studio Product Photo Composition Grid (Omitting any unmatched slots) */}
                   <div className="p-4 bg-[#F8FAFC]/70 border-b border-[#E2E8F0]">
                     <div className="grid grid-cols-2 gap-2.5">
-                      {kandidat.slots.map((slot) => {
-                        const item = slot.item;
-                        const namaWarna = getColorNameFromHex(
-                          item.warnaHex,
-                          item.warnaNama
-                        );
-                        return (
-                          <div
-                            key={`${kandidat.key}-${slot.peran}-${item.id}`}
-                            className="flex items-center gap-2.5 p-2.5 rounded-2xl bg-white border border-[#E2E8F0] overflow-hidden"
-                          >
-                            <div className="w-12 h-12 shrink-0 flex items-center justify-center bg-[#F8FAFC] rounded-xl p-1 border border-[#E2E8F0]/70">
-                              {item.fotoUrl && item.gunakanFotoAsli ? (
-                                // eslint-disable-next-line @next/next/no-img-element
+                      {kandidat.slots
+                        .filter((slot) => getGarmentPhotoUrl(slot.item) !== null)
+                        .map((slot) => {
+                          const item = slot.item;
+                          const photoUrl = getGarmentPhotoUrl(item);
+                          if (!photoUrl) return null;
+                          const namaWarna = getColorNameFromHex(
+                            item.warnaHex,
+                            item.warnaNama
+                          );
+                          return (
+                            <div
+                              key={`${kandidat.key}-${slot.peran}-${item.id}`}
+                              className="flex items-center gap-2.5 p-2.5 rounded-2xl bg-white border border-[#E2E8F0] overflow-hidden"
+                            >
+                              <div className="w-12 h-12 shrink-0 flex items-center justify-center bg-white rounded-xl p-1 border border-[#E2E8F0]/70">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
                                 <img
-                                  src={item.fotoUrl}
+                                  src={photoUrl}
                                   alt={item.nama}
-                                  className="max-w-full max-h-full object-contain rounded-lg"
+                                  className="max-w-full max-h-full object-contain rounded-lg bg-white"
                                 />
-                              ) : (
-                                <GarmentIllustration
-                                  kategori={item.kategori}
-                                  warnaHex={item.warnaHex}
-                                  motif={item.motif}
-                                  nama={item.nama}
-                                />
-                              )}
-                            </div>
-                            <div className="min-w-0 flex-1 overflow-hidden">
-                              <div className="flex items-center justify-between gap-1 min-w-0">
-                                <span className="text-[10px] font-bold uppercase tracking-wider text-[#0F5132] truncate">
-                                  {slot.peran}
-                                </span>
-                                <span
-                                  title={item.id}
-                                  className="max-w-[72px] truncate inline-block align-bottom text-[10px] font-mono text-slate-400 shrink-0"
+                              </div>
+                              <div className="min-w-0 flex-1 overflow-hidden">
+                                <div className="flex items-center justify-between gap-1 min-w-0">
+                                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#0F5132] truncate">
+                                    {slot.peran}
+                                  </span>
+                                  <span
+                                    title={item.id}
+                                    className="max-w-[72px] truncate inline-block align-bottom text-[10px] font-mono text-slate-400 shrink-0"
+                                  >
+                                    {item.id.length > 10
+                                      ? `${item.id.slice(0, 8)}…`
+                                      : item.id}
+                                  </span>
+                                </div>
+                                <p
+                                  title={item.nama}
+                                  className="text-xs font-bold text-[#0F172A] truncate mt-0.5"
                                 >
-                                  {item.id.length > 10
-                                    ? `${item.id.slice(0, 8)}…`
-                                    : item.id}
-                                </span>
-                              </div>
-                              <p
-                                title={item.nama}
-                                className="text-xs font-bold text-[#0F172A] truncate mt-0.5"
-                              >
-                                {item.nama}
-                              </p>
-                              <div className="flex items-center gap-1 mt-0.5 text-[10px] text-slate-500 min-w-0 flex-nowrap">
-                                <span
-                                  className="w-2.5 h-2.5 rounded-full border border-slate-300 shrink-0"
-                                  style={{ backgroundColor: item.warnaHex }}
-                                />
-                                <span className="min-w-0 truncate">
-                                  {namaWarna}
-                                </span>
-                                <span className="shrink-0 whitespace-nowrap font-semibold text-slate-600">
-                                  • {item.formalitas}/5
-                                </span>
+                                  {item.nama}
+                                </p>
+                                <div className="flex items-center gap-1 mt-0.5 text-[10px] text-slate-500 min-w-0 flex-nowrap">
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full border border-slate-300 shrink-0"
+                                    style={{ backgroundColor: item.warnaHex }}
+                                  />
+                                  <span className="min-w-0 truncate">
+                                    {namaWarna}
+                                  </span>
+                                  <span className="shrink-0 whitespace-nowrap font-semibold text-slate-600">
+                                    • {item.formalitas}/5
+                                  </span>
+                                </div>
                               </div>
                             </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
                     </div>
                   </div>
 
@@ -936,7 +937,7 @@ export default function AIStylistTab() {
                 className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl bg-[#0F5132] hover:bg-[#0c4128] text-white text-sm font-bold shadow-sm transition-colors cursor-pointer"
               >
                 <ShoppingBag className="w-4 h-4 text-[#F59E0B]" />
-                <span>Cari Pelengkap di Smart Shopping →</span>
+                <span>Buka Smart Purchase Advisor →</span>
               </button>
             </div>
           </div>

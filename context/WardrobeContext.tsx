@@ -8,6 +8,7 @@ import React, {
   useSyncExternalStore,
 } from "react";
 import { INITIAL_WARDROBE_ITEMS } from "@/data/mockCloset";
+import { getGarmentPhotoUrl } from "@/lib/garmentPhotos";
 
 export { INITIAL_WARDROBE_ITEMS };
 
@@ -216,10 +217,8 @@ export function isItemWeatherCompatible(
   return false;
 }
 
-const NEW_MIGRATION_DEFAULT_ITEMS = INITIAL_WARDROBE_ITEMS.slice(8);
-
 const STORAGE_KEY = "wearwise_wardrobe_v1";
-const MIGRATION_V3_KEY = "wearwise_wardrobe_migrated_v3";
+const MIGRATION_V4_STRICT_PHOTOS_KEY = "wearwise_wardrobe_migrated_v4_strict";
 const WEATHER_STORAGE_KEY = "wearwise_weather_v1";
 const SYNC_EVENT = "wearwise-local-sync";
 
@@ -251,34 +250,27 @@ function getWardrobeSnapshot(): GarmentItem[] {
     if (raw === null) {
       const initialJson = JSON.stringify(INITIAL_WARDROBE_ITEMS);
       window.localStorage.setItem(STORAGE_KEY, initialJson);
-      window.localStorage.setItem(MIGRATION_V3_KEY, "true");
+      window.localStorage.setItem(MIGRATION_V4_STRICT_PHOTOS_KEY, "true");
       cachedRawWardrobe = initialJson;
       cachedWardrobeItems = INITIAL_WARDROBE_ITEMS;
       return cachedWardrobeItems;
     }
 
-    const migratedV3 = window.localStorage.getItem(MIGRATION_V3_KEY) === "true";
-    if (!migratedV3) {
+    const migratedV4 =
+      window.localStorage.getItem(MIGRATION_V4_STRICT_PHOTOS_KEY) === "true";
+    if (!migratedV4) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
-        const existingIds = new Set(parsed.map((item: GarmentItem) => item.id));
-        const existingNames = new Set(
-          parsed.map((item: GarmentItem) => item.nama?.toLowerCase())
+        const cleaned = parsed.filter(
+          (item: GarmentItem) => getGarmentPhotoUrl(item) !== null
         );
-        const missingDefaults = NEW_MIGRATION_DEFAULT_ITEMS.filter(
-          (def) =>
-            !existingIds.has(def.id) &&
-            !existingNames.has(def.nama.toLowerCase())
-        );
-        const merged =
-          missingDefaults.length > 0
-            ? [...parsed, ...missingDefaults]
-            : parsed;
-        const mergedJson = JSON.stringify(merged);
-        window.localStorage.setItem(STORAGE_KEY, mergedJson);
-        window.localStorage.setItem(MIGRATION_V3_KEY, "true");
-        cachedRawWardrobe = mergedJson;
-        cachedWardrobeItems = merged;
+        const nextItems =
+          cleaned.length > 0 ? cleaned : INITIAL_WARDROBE_ITEMS;
+        const cleanedJson = JSON.stringify(nextItems);
+        window.localStorage.setItem(STORAGE_KEY, cleanedJson);
+        window.localStorage.setItem(MIGRATION_V4_STRICT_PHOTOS_KEY, "true");
+        cachedRawWardrobe = cleanedJson;
+        cachedWardrobeItems = nextItems;
         return cachedWardrobeItems;
       }
     }
@@ -306,7 +298,7 @@ function writeWardrobeItems(nextItems: GarmentItem[]) {
     const serialized = JSON.stringify(nextItems);
     cachedRawWardrobe = serialized;
     window.localStorage.setItem(STORAGE_KEY, serialized);
-    window.localStorage.setItem(MIGRATION_V3_KEY, "true");
+    window.localStorage.setItem(MIGRATION_V4_STRICT_PHOTOS_KEY, "true");
   } catch {
     // Keep in-memory cache updated if storage quota is full
   }

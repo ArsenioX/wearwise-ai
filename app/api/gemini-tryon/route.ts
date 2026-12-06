@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { GoogleGenAI } from "@google/genai";
 import { Client, handle_file } from "@gradio/client";
+import { getGarmentStudioFilename } from "@/lib/garmentPhotos";
 
 // Vercel Hobby maximum serverless execution limit (60s)
 export const maxDuration = 60;
@@ -126,159 +127,35 @@ function stripMarkdownCodeFences(raw: string): string {
 }
 
 /**
- * Deterministic item-to-filename mapping matching `/public/garments/garment-1 (...).jpg`.
- * Strictly uses `.jpg` files only (never `.jpeg` or `.avif`).
+ * Deterministic 1-to-1 item-to-filename mapping matching `/public/garments/garment-1 (...).jpg`.
+ * Returns `null` if the item has no exact studio photo match (never falls back to blazer).
  */
 export function resolveStudioGarmentFilename(params: {
   name?: string;
   category?: string;
   color?: string;
-}): string {
-  const n = (params.name || "").toLowerCase();
-  const cat = (params.category || "").toLowerCase();
-  const col = (params.color || "").toLowerCase();
-  const combined = `${n} ${col}`;
-
-  // 1. Blazer / Outer Abu-Abu -> garment-1 (1).jpg
-  if (
-    cat === "outer" ||
-    cat.includes("outer") ||
-    n.includes("blazer") ||
-    n.includes("jaket") ||
-    n.includes("bomber") ||
-    n.includes("hoodie") ||
-    n.includes("kardigan") ||
-    n.includes("cardigan")
-  ) {
-    return "garment-1 (1).jpg";
-  }
-
-  // 2. Bawahan / Pants / Shorts
-  if (
-    cat === "bawahan" ||
-    cat.includes("bottom") ||
-    n.includes("celana") ||
-    n.includes("chino") ||
-    n.includes("jeans") ||
-    n.includes("denim") ||
-    n.includes("short")
-  ) {
-    if (n.includes("pendek") || n.includes("short")) {
-      return "garment-1 (12).jpg";
-    }
-    if (
-      n.includes("chino") ||
-      combined.includes("cream") ||
-      combined.includes("krem") ||
-      combined.includes("beige")
-    ) {
-      return "garment-1 (2).jpg";
-    }
-    if (
-      combined.includes("light blue") ||
-      combined.includes("biru muda") ||
-      combined.includes("light denim")
-    ) {
-      return "garment-1 (16).jpg";
-    }
-    if (combined.includes("hitam") || combined.includes("black")) {
-      return "garment-1 (15).jpg";
-    }
-    if (
-      n.includes("jeans") ||
-      n.includes("denim") ||
-      combined.includes("dark blue") ||
-      combined.includes("biru") ||
-      combined.includes("navy")
-    ) {
-      return "garment-1 (5).jpg";
-    }
-    return "garment-1 (2).jpg";
-  }
-
-  // 3. Alas Kaki / Footwear
-  if (
-    cat === "alas kaki" ||
-    cat.includes("footwear") ||
-    cat.includes("shoe") ||
-    n.includes("sneaker") ||
-    n.includes("sepatu") ||
-    n.includes("sandal") ||
-    n.includes("slide")
-  ) {
-    if (n.includes("sandal") || n.includes("slide")) {
-      return "garment-1 (3).jpg";
-    }
-    if (n.includes("sport") || n.includes("running") || n.includes("lari")) {
-      return "garment-1 (14).jpg";
-    }
-    if (n.includes("sneaker") || n.includes("sepatu")) {
-      return "garment-1 (6).jpg";
-    }
-    return "garment-1 (1).jpg";
-  }
-
-  // 4. Atasan / Tops
-  if (
-    cat === "atasan" ||
-    cat.includes("top") ||
-    n.includes("kemeja") ||
-    n.includes("oxford") ||
-    n.includes("kaos") ||
-    n.includes("polo") ||
-    n.includes("t-shirt") ||
-    n.includes("tee")
-  ) {
-    if (n.includes("kemeja") || n.includes("oxford") || n.includes("flanel")) {
-      return "garment-1 (4).jpg";
-    }
-    if (n.includes("polo")) {
-      return "garment-1 (8).jpg";
-    }
-    if (
-      n.includes("oversized") ||
-      combined.includes("hitam") ||
-      combined.includes("black")
-    ) {
-      return "garment-1 (10).jpg";
-    }
-    if (
-      combined.includes("abu") ||
-      combined.includes("grey") ||
-      combined.includes("gray") ||
-      combined.includes("slate") ||
-      combined.includes("charcoal")
-    ) {
-      return "garment-1 (7).jpg";
-    }
-    if (combined.includes("putih") || combined.includes("white")) {
-      return "garment-1 (9).jpg";
-    }
-    return "garment-1 (4).jpg";
-  }
-
-  // 5. Fallback for any other item (e.g., accessories) -> garment-1 (1).jpg
-  return "garment-1 (1).jpg";
+}): string | null {
+  return getGarmentStudioFilename(params);
 }
 
 /**
- * Selects the Look's primary upper garment filename:
- * Prioritizes `Outer` -> `"garment-1 (1).jpg"`, otherwise `Atasan`/Top -> mapped `.jpg`
- * (e.g., `"garment-1 (4).jpg"` for Kemeja Oxford Putih or `"garment-1 (10).jpg"` for Kaos Oversized Hitam).
+ * Selects the Look's primary upper garment filename from exact 1-to-1 studio photos:
+ * Prioritizes matched `Outer`, then matched `Atasan`/Top, then any matched item in the look.
  */
 function pickPrimaryUpperGarmentFilename(
   items: GeminiTryOnItemPayload[]
-): string {
+): string | null {
   const outerItem = items.find((i) => {
     const c = sanitizeText(i.category, 30).toLowerCase();
     return c === "outer" || c.includes("outer");
   });
   if (outerItem) {
-    return resolveStudioGarmentFilename({
+    const matchedOuter = resolveStudioGarmentFilename({
       name: outerItem.name,
       category: outerItem.category,
       color: outerItem.color || outerItem.hex,
     });
+    if (matchedOuter) return matchedOuter;
   }
 
   const topItem = items.find((i) => {
@@ -286,38 +163,41 @@ function pickPrimaryUpperGarmentFilename(
     return c === "atasan" || c.includes("top");
   });
   if (topItem) {
-    return resolveStudioGarmentFilename({
+    const matchedTop = resolveStudioGarmentFilename({
       name: topItem.name,
       category: topItem.category,
       color: topItem.color || topItem.hex,
     });
+    if (matchedTop) return matchedTop;
   }
 
-  return "garment-1 (1).jpg";
+  for (const item of items) {
+    const matchedAny = resolveStudioGarmentFilename({
+      name: item.name,
+      category: item.category,
+      color: item.color || item.hex,
+    });
+    if (matchedAny) return matchedAny;
+  }
+
+  return null;
 }
 
 async function loadPrimaryGarmentStudioBlob(
   items: GeminiTryOnItemPayload[]
 ): Promise<{ blob: Blob; filename: string }> {
   const primaryFilename = pickPrimaryUpperGarmentFilename(items);
-  const candidateFiles =
-    primaryFilename === "garment-1 (1).jpg"
-      ? ["garment-1 (1).jpg"]
-      : [primaryFilename, "garment-1 (1).jpg"];
+  if (!primaryFilename) {
+    throw new Error("Tidak ada foto produk studio yang cocok untuk Look ini.");
+  }
 
-  for (const filename of candidateFiles) {
-    try {
-      const diskPath = path.join(process.cwd(), "public", "garments", filename);
-      const buffer = await readFile(diskPath);
-      if (buffer.byteLength > 0) {
-        return {
-          blob: new Blob([new Uint8Array(buffer)], { type: "image/jpeg" }),
-          filename,
-        };
-      }
-    } catch {
-      // Try fallback studio file
-    }
+  const diskPath = path.join(process.cwd(), "public", "garments", primaryFilename);
+  const buffer = await readFile(diskPath);
+  if (buffer.byteLength > 0) {
+    return {
+      blob: new Blob([new Uint8Array(buffer)], { type: "image/jpeg" }),
+      filename: primaryFilename,
+    };
   }
 
   throw new Error(`File foto produk tidak ditemukan di public/garments/${primaryFilename}`);

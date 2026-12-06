@@ -13,6 +13,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import GarmentIllustration from "@/components/GarmentIllustration";
+import { getGarmentPhotoUrl } from "@/lib/garmentPhotos";
 import {
   ALL_WEATHER,
   COLOR_PRESETS,
@@ -36,39 +37,39 @@ interface SamplePreset {
 
 const SAMPLE_PRESETS: SamplePreset[] = [
   {
-    nama: "Kemeja Flanel Emerald",
+    nama: "Kaos Polo Putih",
     kategori: "Atasan",
-    warnaHex: "#0F5132",
-    warnaNama: "Emerald Tua",
-    motif: "Kotak-kotak",
+    warnaHex: "#FFFFFF",
+    warnaNama: "Putih Bersih",
+    motif: "Polos",
     formalitas: 3,
-    cuaca: ["Mendung", "Hujan", "Ruangan Ber-AC"],
+    cuaca: ["Cerah", "Mendung", "Ruangan Ber-AC"],
   },
   {
-    nama: "Kaos Garis Breton",
+    nama: "Kaos Abu-Abu",
     kategori: "Atasan",
-    warnaHex: "#F8FAFC",
-    warnaNama: "Putih Gading",
+    warnaHex: "#64748B",
+    warnaNama: "Abu-Abu Slate",
     motif: "Garis",
     formalitas: 2,
     cuaca: ["Cerah", "Mendung"],
   },
   {
-    nama: "Sepatu Kasual Espresso",
-    kategori: "Alas Kaki",
-    warnaHex: "#5C4033",
-    warnaNama: "Cokelat Espresso",
-    motif: "Polos",
-    formalitas: 3,
-    cuaca: ["Cerah", "Mendung", "Hujan", "Ruangan Ber-AC"],
-  },
-  {
-    nama: "Kacamata Tortoise Cokelat",
-    kategori: "Aksesoris",
-    warnaHex: "#5C4033",
-    warnaNama: "Cokelat Espresso",
+    nama: "Celana Jeans Light Blue",
+    kategori: "Bawahan",
+    warnaHex: "#93C5FD",
+    warnaNama: "Light Blue",
     motif: "Polos",
     formalitas: 2,
+    cuaca: ["Cerah", "Mendung", "Ruangan Ber-AC"],
+  },
+  {
+    nama: "Celana Pendek",
+    kategori: "Bawahan",
+    warnaHex: "#64748B",
+    warnaNama: "Abu-Abu Slate",
+    motif: "Polos",
+    formalitas: 1,
     cuaca: ["Cerah", "Mendung"],
   },
 ];
@@ -567,29 +568,41 @@ function GarmentModalInner({
 
                 {/* Preset Miniature Cards */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
-                  {SAMPLE_PRESETS.map((sample) => (
-                    <button
-                      key={sample.nama}
-                      type="button"
-                      onClick={() => handleSampleSelect(sample)}
-                      className="flex flex-col items-center p-2.5 rounded-xl bg-white border border-[#E2E8F0] hover:border-[#10B981] transition-all text-center group cursor-pointer"
-                    >
-                      <div className="w-14 h-14 mb-1.5 group-hover:scale-105 transition-transform">
-                        <GarmentIllustration
-                          kategori={sample.kategori}
-                          warnaHex={sample.warnaHex}
-                          motif={sample.motif}
-                          nama={sample.nama}
-                        />
-                      </div>
-                      <span className="text-[11px] font-semibold text-[#0F172A] line-clamp-1">
-                        {sample.nama}
-                      </span>
-                      <span className="text-[10px] text-slate-400">
-                        {sample.motif}
-                      </span>
-                    </button>
-                  ))}
+                  {SAMPLE_PRESETS.map((sample) => {
+                    const samplePhoto = getGarmentPhotoUrl(sample);
+                    return (
+                      <button
+                        key={sample.nama}
+                        type="button"
+                        onClick={() => handleSampleSelect(sample)}
+                        className="flex flex-col items-center p-2.5 rounded-xl bg-white border border-[#E2E8F0] hover:border-[#10B981] transition-all text-center group cursor-pointer"
+                      >
+                        <div className="w-14 h-14 mb-1.5 flex items-center justify-center bg-white group-hover:scale-105 transition-transform">
+                          {samplePhoto ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={samplePhoto}
+                              alt={sample.nama}
+                              className="w-full h-full object-contain bg-white"
+                            />
+                          ) : (
+                            <GarmentIllustration
+                              kategori={sample.kategori}
+                              warnaHex={sample.warnaHex}
+                              motif={sample.motif}
+                              nama={sample.nama}
+                            />
+                          )}
+                        </div>
+                        <span className="text-[11px] font-semibold text-[#0F172A] line-clamp-1">
+                          {sample.nama}
+                        </span>
+                        <span className="text-[10px] text-slate-400">
+                          {sample.motif}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>

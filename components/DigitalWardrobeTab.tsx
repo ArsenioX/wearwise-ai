@@ -16,9 +16,12 @@ import {
   RotateCcw,
 } from "lucide-react";
 import GarmentModal from "@/components/GarmentModal";
+import GarmentIllustration from "@/components/GarmentIllustration";
 import { WeatherIcon } from "@/components/AppHeader";
+import { getGarmentPhotoUrl } from "@/lib/garmentPhotos";
 import {
   useWardrobe,
+  INITIAL_WARDROBE_ITEMS,
   FORMALITY_LABELS,
   formatWeatherList,
   getColorNameFromHex,
@@ -33,137 +36,10 @@ type GarmentItemWithOptionalImage = GarmentItem & {
   imageUrl?: string;
 };
 
-const FALLBACK_STUDIO_PHOTO = "/garments/garment-1%20(1).jpg";
-
 export function resolveWardrobeItemPhoto(
   item: GarmentItemWithOptionalImage
-): string {
-  const uploadedUrl =
-    (item.fotoUrl && item.gunakanFotoAsli !== false
-      ? item.fotoUrl.trim()
-      : "") ||
-    (typeof item.imageUrl === "string" ? item.imageUrl.trim() : "");
-
-  if (uploadedUrl) {
-    return uploadedUrl;
-  }
-
-  const nama = (item.nama || "").trim().toLowerCase();
-  const kategori = (item.kategori || "").trim().toLowerCase();
-  const warna = `${item.warnaNama || ""} ${item.warnaHex || ""}`.toLowerCase();
-
-  // Exact / named mappings for the 16 wardrobe items
-  if (nama.includes("kemeja oxford putih") || nama.includes("oxford")) {
-    return "/garments/garment-1%20(4).jpg";
-  }
-
-  if (
-    nama.includes("kaos oversized hitam") ||
-    (nama.includes("kaos") &&
-      (nama.includes("oversized") ||
-        nama.includes("hitam") ||
-        warna.includes("hitam")))
-  ) {
-    return "/garments/garment-1%20(10).jpg";
-  }
-
-  if (
-    nama.includes("jaket bomber") ||
-    nama.includes("hoodie fleece") ||
-    nama.includes("blazer kasual") ||
-    nama.includes("bomber") ||
-    nama.includes("hoodie") ||
-    nama.includes("blazer")
-  ) {
-    return "/garments/garment-1%20(1).jpg";
-  }
-
-  if (nama.includes("celana chino") || nama.includes("chino")) {
-    return "/garments/garment-1%20(2).jpg";
-  }
-
-  if (
-    nama.includes("celana jeans dark blue") ||
-    (nama.includes("jeans") &&
-      (nama.includes("dark") ||
-        nama.includes("blue") ||
-        nama.includes("biru") ||
-        warna.includes("blue") ||
-        warna.includes("biru")))
-  ) {
-    return "/garments/garment-1%20(5).jpg";
-  }
-
-  if (
-    nama.includes("celana bahan hitam") ||
-    nama.includes("celana bahan") ||
-    (nama.includes("celana") &&
-      (nama.includes("hitam") || warna.includes("hitam")))
-  ) {
-    return "/garments/garment-1%20(15).jpg";
-  }
-
-  if (nama.includes("sneakers putih klasik") || nama.includes("sneaker")) {
-    return "/garments/garment-1%20(6).jpg";
-  }
-
-  if (
-    nama.includes("sandal slide") ||
-    nama.includes("crocs") ||
-    nama.includes("sandal") ||
-    nama.includes("slide")
-  ) {
-    return "/garments/garment-1%20(3).jpg";
-  }
-
-  // Category-based fallbacks for newly added items without custom photo
-  if (kategori === "aksesoris") {
-    return FALLBACK_STUDIO_PHOTO;
-  }
-
-  if (kategori === "outer") {
-    return "/garments/garment-1%20(1).jpg";
-  }
-
-  if (kategori === "atasan") {
-    if (nama.includes("kemeja") || nama.includes("flanel")) {
-      return "/garments/garment-1%20(4).jpg";
-    }
-    if (nama.includes("hitam") || warna.includes("hitam")) {
-      return "/garments/garment-1%20(10).jpg";
-    }
-  }
-
-  if (kategori === "bawahan") {
-    if (nama.includes("hitam") || warna.includes("hitam")) {
-      return "/garments/garment-1%20(15).jpg";
-    }
-    if (nama.includes("jeans") || nama.includes("denim")) {
-      return "/garments/garment-1%20(5).jpg";
-    }
-    if (
-      nama.includes("cream") ||
-      warna.includes("cream") ||
-      nama.includes("chino")
-    ) {
-      return "/garments/garment-1%20(2).jpg";
-    }
-  }
-
-  if (kategori === "alas kaki") {
-    if (
-      nama.includes("sandal") ||
-      nama.includes("slide") ||
-      nama.includes("crocs")
-    ) {
-      return "/garments/garment-1%20(3).jpg";
-    }
-    if (nama.includes("sepatu") || nama.includes("sneaker")) {
-      return "/garments/garment-1%20(6).jpg";
-    }
-  }
-
-  return FALLBACK_STUDIO_PHOTO;
+): string | null {
+  return getGarmentPhotoUrl(item);
 }
 
 const FILTER_TABS: FilterCategory[] = [
@@ -487,7 +363,7 @@ export default function DigitalWardrobeTab() {
                   : "text-slate-500"
               }`}
             >
-              Jaket, Blazer & Hoodie
+              Blazer & Luaran
             </p>
           </button>
 
@@ -661,7 +537,7 @@ export default function DigitalWardrobeTab() {
             </h2>
             <p className="text-sm text-slate-500">
               {items.length === 0
-                ? "Tambahkan pakaian pertama Anda dengan AI Vision atau pulihkan 16 koleksi awal."
+                ? `Tambahkan pakaian pertama Anda dengan AI Vision atau pulihkan ${INITIAL_WARDROBE_ITEMS.length} koleksi awal.`
                 : "Coba ubah filter kategori, matikan filter cuaca, atau gunakan kata kunci pencarian lain."}
             </p>
           </div>
@@ -680,12 +556,14 @@ export default function DigitalWardrobeTab() {
                   type="button"
                   onClick={() => {
                     resetWardrobe();
-                    showToast("16 item awal berhasil dipulihkan.");
+                    showToast(
+                      `${INITIAL_WARDROBE_ITEMS.length} item koleksi awal berhasil dipulihkan.`
+                    );
                   }}
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-slate-700 text-sm font-semibold hover:bg-slate-100 cursor-pointer"
                 >
                   <RotateCcw className="w-4 h-4" />
-                  Pulihkan 16 Item Awal
+                  Pulihkan {INITIAL_WARDROBE_ITEMS.length} Item Awal
                 </button>
               </>
             ) : (
@@ -740,21 +618,26 @@ export default function DigitalWardrobeTab() {
                     Formalitas {item.formalitas}/5
                   </span>
 
-                  {/* Real Studio Product Photo or Custom Uploaded Photo */}
+                  {/* Real Studio Product Photo or Custom Uploaded Photo (Never Blazer Fallback) */}
                   <div className="w-full h-full bg-white flex items-center justify-center overflow-hidden">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={photoSrc}
-                      alt={item.nama}
-                      loading="lazy"
-                      onError={(e) => {
-                        const target = e.currentTarget;
-                        if (!target.src.endsWith(FALLBACK_STUDIO_PHOTO)) {
-                          target.src = FALLBACK_STUDIO_PHOTO;
-                        }
-                      }}
-                      className="w-full h-full max-h-40 object-contain bg-white group-hover:scale-105 transition-transform duration-300"
-                    />
+                    {photoSrc ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={photoSrc}
+                        alt={item.nama}
+                        loading="lazy"
+                        className="w-full h-full max-h-40 object-contain bg-white group-hover:scale-105 transition-transform duration-300"
+                      />
+                    ) : (
+                      <div className="w-28 h-28 flex items-center justify-center">
+                        <GarmentIllustration
+                          kategori={item.kategori}
+                          warnaHex={item.warnaHex}
+                          motif={item.motif}
+                          nama={item.nama}
+                        />
+                      </div>
+                    )}
                   </div>
 
                   {/* Dynamic Weather Compatibility Badge Bottom-Left */}
@@ -866,7 +749,7 @@ export default function DigitalWardrobeTab() {
               {stats.Semua} Item Terindeks di Lemari Digital
             </p>
             <p className="text-xs text-slate-500">
-              Data atribut ini menjadi fondasi bagi modul AI Stylist, 3D Studio, dan analisis celah lemari di Smart Shopping.
+              Data atribut ini menjadi fondasi bagi modul AI Stylist, 3D Studio, dan analisis celah lemari di Smart Purchase Advisor.
             </p>
           </div>
         </div>
