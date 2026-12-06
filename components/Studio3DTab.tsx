@@ -1,6 +1,13 @@
 "use client";
 
-import React, { Component, useState, useMemo, useCallback, useRef } from "react";
+import React, {
+  Component,
+  useState,
+  useMemo,
+  useCallback,
+  useRef,
+  useEffect,
+} from "react";
 import dynamic from "next/dynamic";
 import {
   Box,
@@ -22,6 +29,11 @@ import {
   Layers,
   AlertTriangle,
   Download,
+  X,
+  Maximize2,
+  Columns2,
+  SlidersHorizontal,
+  Loader2,
 } from "lucide-react";
 import GarmentIllustration from "@/components/GarmentIllustration";
 import type {
@@ -31,13 +43,15 @@ import type {
   StudioLightingMode,
 } from "@/components/Avatar3DScene";
 import type { ARMirrorStageProps } from "@/components/ARMirrorStage";
-import type {
-  FullBodyPhotoStageProps,
-  FullBodyPhotoSession,
-  CuratedLookVariation,
-  TryOnCompareViewMode,
-  GeminiTryOnAuditResult,
-  RawPoseLandmark,
+import {
+  buildFiveCuratedLooks,
+  type FullBodyPhotoStageProps,
+  type FullBodyPhotoSession,
+  type CuratedLookVariation,
+  type TryOnCompareViewMode,
+  type GeminiTryOnAuditResult,
+  type RawPoseLandmark,
+  type BatchRenderProgress,
 } from "@/components/FullBodyPhotoStage";
 import type {
   GeminiStylingAnalysis,
@@ -1277,6 +1291,88 @@ async function renderGeminiCompositeOnCanvas(
       gctx.clip();
       warpTextureToQuad(gctx, outerTex, panelTL, panelTR, panelBR, panelBL, 6);
       gctx.restore();
+
+      // Garment-specific lapel / zipper edge detail on open outerwear
+      const lowerOuterName = look.outer.nama.toLowerCase();
+      const outRgb = parseHexRgb(look.outer.warnaHex);
+      if (lowerOuterName.includes("blazer")) {
+        const lapelMid = {
+          x: innerTop.x - ux * side * (shSpan * 0.085) + vx * (shSpan * 0.16),
+          y: innerTop.y - uy * side * (shSpan * 0.085) + vy * (shSpan * 0.16),
+        };
+        const lapelTip = {
+          x: innerTop.x + (innerBottom.x - innerTop.x) * 0.52,
+          y: innerTop.y + (innerBottom.y - innerTop.y) * 0.52,
+        };
+        gctx.save();
+        gctx.fillStyle = `rgba(${clampChannel(outRgb.r * 1.14)}, ${clampChannel(
+          outRgb.g * 1.14
+        )}, ${clampChannel(outRgb.b * 1.14)}, 0.92)`;
+        gctx.strokeStyle = "rgba(15, 23, 42, 0.24)";
+        gctx.lineWidth = Math.max(1.5, shSpan * 0.014);
+        gctx.beginPath();
+        gctx.moveTo(neckOuter.x, neckOuter.y);
+        gctx.lineTo(innerTop.x, innerTop.y);
+        gctx.lineTo(lapelTip.x, lapelTip.y);
+        gctx.lineTo(lapelMid.x, lapelMid.y);
+        gctx.closePath();
+        gctx.fill();
+        gctx.stroke();
+        gctx.restore();
+      } else if (
+        lowerOuterName.includes("bomber") ||
+        lowerOuterName.includes("hoodie")
+      ) {
+        gctx.save();
+        gctx.strokeStyle = lowerOuterName.includes("bomber")
+          ? "rgba(226, 232, 240, 0.72)"
+          : "rgba(15, 23, 42, 0.28)";
+        gctx.lineWidth = Math.max(1.8, shSpan * 0.016);
+        gctx.setLineDash([4, 3]);
+        gctx.beginPath();
+        gctx.moveTo(innerTop.x, innerTop.y);
+        gctx.lineTo(innerBottom.x, innerBottom.y);
+        gctx.stroke();
+        gctx.restore();
+      }
+    }
+
+    // Hoodie hood collar / Bomber varsity ribbed collar around neckline
+    const lowerOuterName = look.outer.nama.toLowerCase();
+    const outRgb = parseHexRgb(look.outer.warnaHex);
+    if (lowerOuterName.includes("hoodie")) {
+      gctx.save();
+      gctx.strokeStyle = `rgb(${clampChannel(outRgb.r * 0.85)}, ${clampChannel(
+        outRgb.g * 0.85
+      )}, ${clampChannel(outRgb.b * 0.85)})`;
+      gctx.lineWidth = Math.max(6, shSpan * 0.085);
+      gctx.lineCap = "round";
+      gctx.beginPath();
+      gctx.arc(shMid.x, shMid.y - shSpan * 0.02, shSpan * 0.24, Math.PI * 0.88, Math.PI * 0.12, true);
+      gctx.stroke();
+      // Drawstrings
+      gctx.strokeStyle = "#E2E8F0";
+      gctx.lineWidth = Math.max(1.8, shSpan * 0.015);
+      for (const s of [-1, 1]) {
+        const dsX = shMid.x + ux * s * (shSpan * 0.13);
+        const dsY = shMid.y + vy * (shSpan * 0.11);
+        gctx.beginPath();
+        gctx.moveTo(dsX, dsY);
+        gctx.lineTo(dsX + vx * (shSpan * 0.22), dsY + vy * (shSpan * 0.22));
+        gctx.stroke();
+      }
+      gctx.restore();
+    } else if (lowerOuterName.includes("bomber")) {
+      gctx.save();
+      gctx.strokeStyle = `rgb(${clampChannel(outRgb.r * 0.76)}, ${clampChannel(
+        outRgb.g * 0.76
+      )}, ${clampChannel(outRgb.b * 0.76)})`;
+      gctx.lineWidth = Math.max(5, shSpan * 0.06);
+      gctx.lineCap = "round";
+      gctx.beginPath();
+      gctx.arc(shMid.x, shMid.y + shSpan * 0.01, shSpan * 0.22, Math.PI * 0.85, Math.PI * 0.15, true);
+      gctx.stroke();
+      gctx.restore();
     }
   }
 
@@ -1338,29 +1434,181 @@ async function renderGeminiCompositeOnCanvas(
   return canvas.toDataURL("image/jpeg", 0.92);
 }
 
-const GARMENT_PATTERN_EN: Record<string, string> = {
-  Polos: "solid",
-  Garis: "striped",
-  "Kotak-kotak": "plaid",
-};
+function describeColorEnClient(hex: string, customName?: string): string {
+  const c = getColorNameFromHex(hex, customName).toLowerCase();
+  if (c.includes("putih gading")) return "ivory white";
+  if (c.includes("putih")) return "white";
+  if (c.includes("charcoal")) return "charcoal grey";
+  if (c.includes("hitam")) return "black";
+  if (c.includes("abu") || c.includes("slate")) return "grey";
+  if (c.includes("cream") || c.includes("krem")) return "cream";
+  if (c.includes("navy")) return "navy";
+  if (c.includes("dark blue") || c.includes("denim")) return "dark blue";
+  if (c.includes("biru")) return "blue";
+  if (c.includes("sage")) return "sage green";
+  if (c.includes("emerald") || c.includes("hijau")) return "emerald green";
+  if (c.includes("cokelat") || c.includes("coklat") || c.includes("espresso"))
+    return "brown";
+  if (c.includes("terracotta")) return "terracotta";
+  return "neutral";
+}
 
-const GARMENT_TYPE_EN: Record<GarmentCategory, string> = {
-  Atasan: "top",
-  Bawahan: "pants",
-  Outer: "jacket",
-  "Alas Kaki": "shoes",
-  Aksesoris: "accessory",
-};
+function buildClientLookGarmentDescription(look: CuratedLookVariation): string {
+  const patPrefix = (motif?: string) =>
+    motif === "Garis"
+      ? "striped "
+      : motif === "Kotak-kotak"
+        ? "plaid "
+        : "";
+
+  const outerDesc = (() => {
+    if (!look.outer) return "";
+    const lower = look.outer.nama.toLowerCase();
+    const col = describeColorEnClient(look.outer.warnaHex, look.outer.warnaNama);
+    const pat = patPrefix(look.outer.motif);
+    if (lower.includes("blazer")) {
+      return `${lower.includes("kasual") ? "casual " : "tailored "}${pat}${col} blazer`;
+    }
+    if (lower.includes("bomber")) return `${pat}${col} bomber jacket`;
+    if (lower.includes("hoodie")) return `${pat}${col} fleece zip hoodie jacket`;
+    if (lower.includes("kardigan") || lower.includes("cardigan"))
+      return `${pat}${col} knit cardigan`;
+    return `${pat}${col} casual jacket`;
+  })();
+
+  const topDesc = (() => {
+    if (!look.atasan) return "";
+    const lower = look.atasan.nama.toLowerCase();
+    const col = describeColorEnClient(
+      look.atasan.warnaHex,
+      look.atasan.warnaNama
+    );
+    const pat = patPrefix(look.atasan.motif);
+    if (lower.includes("oxford")) return `${pat}${col} oxford shirt`;
+    if (lower.includes("flanel")) return `${pat}${col} flannel shirt`;
+    if (lower.includes("kemeja")) return `${pat}${col} button-down shirt`;
+    if (lower.includes("kaos") || lower.includes("t-shirt")) {
+      return `${pat}${col} ${lower.includes("oversized") ? "oversized " : "crewneck "}t-shirt`;
+    }
+    return `${pat}${col} casual shirt`;
+  })();
+
+  const bottomDesc = (() => {
+    if (!look.bawahan) return "";
+    const lower = look.bawahan.nama.toLowerCase();
+    const col = describeColorEnClient(
+      look.bawahan.warnaHex,
+      look.bawahan.warnaNama
+    );
+    const pat = patPrefix(look.bawahan.motif);
+    if (lower.includes("jeans") || lower.includes("denim"))
+      return `${pat}${col} jeans`;
+    if (lower.includes("chino")) return `${pat}${col} chino pants`;
+    if (lower.includes("bahan") || lower.includes("formal"))
+      return `${pat}${col} tailored trousers`;
+    if (lower.includes("pendek") || lower.includes("short"))
+      return `${pat}${col} casual shorts`;
+    return `${pat}${col} pants`;
+  })();
+
+  let desc = "";
+  if (outerDesc && topDesc && bottomDesc) {
+    desc = `${outerDesc} layered open over a ${topDesc} and ${bottomDesc}`;
+  } else if (outerDesc && topDesc) {
+    desc = `${outerDesc} layered open over a ${topDesc}`;
+  } else if (topDesc && bottomDesc) {
+    desc = `${topDesc} worn with ${bottomDesc}`;
+  } else {
+    desc = topDesc || outerDesc || bottomDesc || "smart casual outfit";
+  }
+
+  return desc.replace(/\s+/g, " ").trim().slice(0, 190);
+}
+
+function paintStyledGarmentPath(
+  ctx: CanvasRenderingContext2D,
+  path: Path2D,
+  item: GarmentItem,
+  photo: HTMLImageElement | null,
+  bbox: { x: number; y: number; w: number; h: number },
+  shadowBlur = 22
+) {
+  const { r, g, b } = parseHexRgb(item.warnaHex);
+  const light = isLightHex(item.warnaHex);
+  const shade = (k: number) =>
+    `rgb(${clampChannel(r * k)}, ${clampChannel(g * k)}, ${clampChannel(b * k)})`;
+
+  // Soft studio contact shadow on white backdrop
+  ctx.save();
+  ctx.shadowColor = "rgba(15, 23, 42, 0.15)";
+  ctx.shadowBlur = shadowBlur;
+  ctx.shadowOffsetY = 8;
+  ctx.fillStyle = shade(1);
+  ctx.fill(path);
+  ctx.restore();
+
+  ctx.save();
+  ctx.clip(path);
+
+  if (photo && photo.naturalWidth > 0) {
+    try {
+      ctx.drawImage(photo, bbox.x, bbox.y, bbox.w, bbox.h);
+    } catch {
+      ctx.fillStyle = shade(1);
+      ctx.fillRect(bbox.x, bbox.y, bbox.w, bbox.h);
+    }
+  } else {
+    ctx.fillStyle = shade(1);
+    ctx.fillRect(bbox.x, bbox.y, bbox.w, bbox.h);
+
+    if (item.motif === "Garis") {
+      ctx.fillStyle = light ? shade(0.74) : shade(1.42);
+      for (let x = bbox.x + 12; x < bbox.x + bbox.w; x += 26) {
+        ctx.fillRect(x, bbox.y, 6, bbox.h);
+      }
+    } else if (item.motif === "Kotak-kotak") {
+      ctx.globalAlpha = 0.3;
+      ctx.fillStyle = light ? shade(0.62) : shade(1.55);
+      for (let x = bbox.x; x < bbox.x + bbox.w; x += 48) {
+        ctx.fillRect(x, bbox.y, 14, bbox.h);
+      }
+      for (let y = bbox.y; y < bbox.y + bbox.h; y += 48) {
+        ctx.fillRect(bbox.x, y, bbox.w, 14);
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  // Cylindrical studio highlight & side shading
+  const sideShade = ctx.createLinearGradient(bbox.x, 0, bbox.x + bbox.w, 0);
+  sideShade.addColorStop(0, "rgba(15, 23, 42, 0.15)");
+  sideShade.addColorStop(0.42, "rgba(255, 255, 255, 0.1)");
+  sideShade.addColorStop(1, "rgba(15, 23, 42, 0.17)");
+  ctx.fillStyle = sideShade;
+  ctx.fillRect(bbox.x, bbox.y, bbox.w, bbox.h);
+  ctx.restore();
+
+  ctx.save();
+  ctx.lineWidth = 2.4;
+  ctx.strokeStyle = light ? "rgba(100, 116, 139, 0.45)" : shade(0.68);
+  ctx.stroke(path);
+  ctx.restore();
+}
 
 /**
- * Builds a clean, centered garment reference image (768×1024 JPEG on white) for Hugging Face
- * virtual try-on Spaces: uses the real product photo when available, otherwise renders a flat-lay.
+ * Builds a clean studio white-background multi-layer flat-lay garment image (768×1024 JPEG)
+ * for Hugging Face VTON Spaces: inspects Atasan, Outer, Bawahan, and Alas Kaki so when an Outer
+ * (Blazer Kasual, Jaket Bomber, Hoodie Fleece) is present, it is visibly layered open over the
+ * inner Top with accurate hex colors for outer, inner top, and bottom.
  */
 async function renderGarmentReferenceImage(
   look: CuratedLookVariation
-): Promise<{ dataUrl: string; description: string } | null> {
-  const item = look.atasan ?? look.outer ?? look.bawahan ?? null;
-  if (!item) return null;
+): Promise<{
+  dataUrl: string;
+  description: string;
+  isMultiLayer: boolean;
+} | null> {
+  if (!look.atasan && !look.outer && !look.bawahan) return null;
 
   const cw = 768;
   const ch = 1024;
@@ -1370,113 +1618,363 @@ async function renderGarmentReferenceImage(
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
 
+  // Clean #FFFFFF studio background
   ctx.fillStyle = "#FFFFFF";
   ctx.fillRect(0, 0, cw, ch);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
 
-  const colorName = getColorNameFromHex(item.warnaHex, item.warnaNama);
-  const patternEn = GARMENT_PATTERN_EN[item.motif] ?? "solid";
-  const description = `${patternEn} ${colorName} ${GARMENT_TYPE_EN[item.kategori]}, ${item.nama}`
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 150);
+  const description = buildClientLookGarmentDescription(look);
+  const [topPhoto, outerPhoto, bottomPhoto] = await Promise.all([
+    loadOptionalGarmentImage(look.atasan),
+    loadOptionalGarmentImage(look.outer),
+    loadOptionalGarmentImage(look.bawahan),
+  ]);
 
-  const productPhoto = await loadOptionalGarmentImage(item);
-  if (productPhoto && productPhoto.naturalWidth > 0) {
+  // If no Outer and no Bottom, and Top has an uploaded real product photo, center it cleanly
+  if (!look.outer && !look.bawahan && look.atasan && topPhoto && topPhoto.naturalWidth > 0) {
     const pad = 56;
     const scale = Math.min(
-      (cw - pad * 2) / productPhoto.naturalWidth,
-      (ch - pad * 2) / productPhoto.naturalHeight
+      (cw - pad * 2) / topPhoto.naturalWidth,
+      (ch - pad * 2) / topPhoto.naturalHeight
     );
-    const dw = productPhoto.naturalWidth * scale;
-    const dh = productPhoto.naturalHeight * scale;
+    const dw = topPhoto.naturalWidth * scale;
+    const dh = topPhoto.naturalHeight * scale;
     try {
-      ctx.drawImage(productPhoto, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
-      return { dataUrl: canvas.toDataURL("image/jpeg", 0.92), description };
+      ctx.drawImage(topPhoto, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
+      return {
+        dataUrl: canvas.toDataURL("image/jpeg", 0.92),
+        description,
+        isMultiLayer: true,
+      };
     } catch {
-      // Tainted/cross-origin image → fall through to the rendered flat-lay
       ctx.fillStyle = "#FFFFFF";
       ctx.fillRect(0, 0, cw, ch);
     }
   }
 
-  const { r, g, b } = parseHexRgb(item.warnaHex);
-  const shade = (k: number) =>
-    `rgb(${clampChannel(r * k)}, ${clampChannel(g * k)}, ${clampChannel(b * k)})`;
+  // 1. Coordinated Bottom (Bawahan) styled neatly beneath the upper hem (y = 736..950)
+  if (look.bawahan) {
+    const bottomPath = new Path2D();
+    bottomPath.moveTo(240, 736);
+    bottomPath.lineTo(528, 736);
+    bottomPath.lineTo(546, 948);
+    bottomPath.lineTo(404, 948);
+    bottomPath.lineTo(384, 812);
+    bottomPath.lineTo(364, 948);
+    bottomPath.lineTo(222, 948);
+    bottomPath.closePath();
 
-  const path = new Path2D();
-  if (item.kategori === "Bawahan") {
-    path.moveTo(250, 150);
-    path.lineTo(518, 150);
-    path.lineTo(546, 880);
-    path.lineTo(400, 880);
-    path.lineTo(384, 430);
-    path.lineTo(368, 880);
-    path.lineTo(222, 880);
-    path.closePath();
-  } else {
-    const sleeveLong = item.kategori === "Outer";
-    path.moveTo(304, 170);
-    path.quadraticCurveTo(384, 240, 464, 170);
-    path.lineTo(566, 204);
-    if (sleeveLong) {
-      path.lineTo(676, 720);
-      path.lineTo(610, 736);
-    } else {
-      path.lineTo(670, 360);
-      path.lineTo(592, 412);
+    paintStyledGarmentPath(
+      ctx,
+      bottomPath,
+      look.bawahan,
+      bottomPhoto,
+      { x: 222, y: 736, w: 324, h: 214 },
+      18
+    );
+
+    if (look.bawahan.nama.toLowerCase().includes("jeans")) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(245, 158, 11, 0.65)";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 3]);
+      ctx.beginPath();
+      ctx.moveTo(242, 752);
+      ctx.lineTo(526, 752);
+      ctx.moveTo(384, 738);
+      ctx.lineTo(384, 808);
+      ctx.stroke();
+      ctx.restore();
     }
-    path.lineTo(542, 340);
-    path.lineTo(550, 862);
-    path.lineTo(218, 862);
-    path.lineTo(226, 340);
-    if (sleeveLong) {
-      path.lineTo(158, 736);
-      path.lineTo(92, 720);
-    } else {
-      path.lineTo(176, 412);
-      path.lineTo(98, 360);
-    }
-    path.lineTo(202, 204);
-    path.closePath();
   }
 
-  // Soft ground shadow
-  ctx.save();
-  ctx.shadowColor = "rgba(15, 23, 42, 0.18)";
-  ctx.shadowBlur = 28;
-  ctx.shadowOffsetY = 12;
-  ctx.fillStyle = shade(1);
-  ctx.fill(path);
-  ctx.restore();
-
-  // Woven pattern + volumetric shading clipped to garment silhouette
-  ctx.save();
-  ctx.clip(path);
-  if (item.motif === "Garis") {
-    ctx.fillStyle = isLightHex(item.warnaHex) ? shade(0.72) : shade(1.45);
-    for (let y = 120; y < 900; y += 44) {
-      ctx.fillRect(0, y, cw, 16);
+  // Optional Footwear toe-cap accent below trouser cuffs (y = 954..988)
+  if (look.alasKaki) {
+    for (const cx of [292, 476]) {
+      const shoePath = new Path2D();
+      shoePath.roundRect(cx - 46, 954, 92, 34, 14);
+      paintStyledGarmentPath(
+        ctx,
+        shoePath,
+        look.alasKaki,
+        null,
+        { x: cx - 46, y: 954, w: 92, h: 34 },
+        10
+      );
     }
-  } else if (item.motif === "Kotak-kotak") {
-    ctx.globalAlpha = 0.32;
-    ctx.fillStyle = isLightHex(item.warnaHex) ? shade(0.6) : shade(1.6);
-    for (let x = 0; x < cw; x += 64) ctx.fillRect(x, 0, 22, ch);
-    for (let y = 0; y < ch; y += 64) ctx.fillRect(0, y, cw, 22);
-    ctx.globalAlpha = 1;
   }
-  const sideShade = ctx.createLinearGradient(90, 0, 680, 0);
-  sideShade.addColorStop(0, "rgba(0, 0, 0, 0.16)");
-  sideShade.addColorStop(0.45, "rgba(255, 255, 255, 0.08)");
-  sideShade.addColorStop(1, "rgba(0, 0, 0, 0.18)");
-  ctx.fillStyle = sideShade;
-  ctx.fillRect(0, 0, cw, ch);
-  ctx.restore();
 
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = shade(0.7);
-  ctx.stroke(path);
+  // 2. Inner Top (Atasan) rendered cleanly across neckline & chest
+  if (look.atasan) {
+    const lowerTop = look.atasan.nama.toLowerCase();
+    const isCrewneck =
+      lowerTop.includes("kaos") ||
+      lowerTop.includes("t-shirt") ||
+      lowerTop.includes("tee");
 
-  return { dataUrl: canvas.toDataURL("image/jpeg", 0.92), description };
+    const topPath = new Path2D();
+    if (look.outer) {
+      // Inner torso & neckline positioned cleanly underneath the open Outer
+      topPath.moveTo(286, 142);
+      topPath.quadraticCurveTo(384, isCrewneck ? 204 : 186, 482, 142);
+      topPath.lineTo(532, 186);
+      topPath.lineTo(534, 756);
+      topPath.lineTo(234, 756);
+      topPath.lineTo(236, 186);
+      topPath.closePath();
+    } else {
+      topPath.moveTo(302, 150);
+      topPath.quadraticCurveTo(384, isCrewneck ? 212 : 196, 466, 150);
+      topPath.lineTo(568, 194);
+      if (isCrewneck) {
+        topPath.lineTo(672, 360);
+        topPath.lineTo(594, 414);
+      } else {
+        topPath.lineTo(672, 696);
+        topPath.lineTo(608, 714);
+      }
+      topPath.lineTo(540, 342);
+      topPath.lineTo(548, 764);
+      topPath.lineTo(220, 764);
+      topPath.lineTo(228, 342);
+      if (isCrewneck) {
+        topPath.lineTo(174, 414);
+        topPath.lineTo(96, 360);
+      } else {
+        topPath.lineTo(160, 714);
+        topPath.lineTo(96, 696);
+      }
+      topPath.lineTo(200, 194);
+      topPath.closePath();
+    }
+
+    paintStyledGarmentPath(
+      ctx,
+      topPath,
+      look.atasan,
+      topPhoto,
+      { x: 96, y: 140, w: 576, h: 626 },
+      22
+    );
+
+    // Shirt collar wings + center placket & buttons (visible inside open Outer!)
+    const lightTop = isLightHex(look.atasan.warnaHex);
+    ctx.save();
+    if (!isCrewneck) {
+      const topRgb = parseHexRgb(look.atasan.warnaHex);
+      ctx.fillStyle = `rgb(${clampChannel(topRgb.r * 0.96)}, ${clampChannel(
+        topRgb.g * 0.96
+      )}, ${clampChannel(topRgb.b * 0.96)})`;
+      ctx.strokeStyle = lightTop
+        ? "rgba(100, 116, 139, 0.55)"
+        : "rgba(255, 255, 255, 0.35)";
+      ctx.lineWidth = 2;
+
+      // Left & right pointed oxford collar wings
+      const leftCollar = new Path2D();
+      leftCollar.moveTo(308, 134);
+      leftCollar.lineTo(382, 178);
+      leftCollar.lineTo(346, 218);
+      leftCollar.lineTo(294, 168);
+      leftCollar.closePath();
+      ctx.fill(leftCollar);
+      ctx.stroke(leftCollar);
+
+      const rightCollar = new Path2D();
+      rightCollar.moveTo(460, 134);
+      rightCollar.lineTo(474, 168);
+      rightCollar.lineTo(422, 218);
+      rightCollar.lineTo(386, 178);
+      rightCollar.closePath();
+      ctx.fill(rightCollar);
+      ctx.stroke(rightCollar);
+
+      // Center placket & buttons
+      ctx.strokeStyle = lightTop
+        ? "rgba(148, 163, 184, 0.45)"
+        : "rgba(255, 255, 255, 0.22)";
+      ctx.lineWidth = 14;
+      ctx.beginPath();
+      ctx.moveTo(384, 182);
+      ctx.lineTo(384, 750);
+      ctx.stroke();
+
+      for (const by of [235, 320, 405, 490, 575, 660]) {
+        ctx.beginPath();
+        ctx.arc(384, by, 4.2, 0, Math.PI * 2);
+        ctx.fillStyle = lightTop ? "#94A3B8" : "#E2E8F0";
+        ctx.fill();
+      }
+    } else {
+      ctx.strokeStyle = lightTop
+        ? "rgba(100, 116, 139, 0.4)"
+        : "rgba(255, 255, 255, 0.24)";
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.moveTo(306, 152);
+      ctx.quadraticCurveTo(384, 210, 462, 152);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 3. Outer (Blazer Kasual / Jaket Bomber / Hoodie Fleece) layered VISIBLY OPEN over the inner Top
+  if (look.outer) {
+    const lowerOuter = look.outer.nama.toLowerCase();
+    const isBlazer = lowerOuter.includes("blazer");
+    const isBomber = lowerOuter.includes("bomber");
+    const isHoodie = lowerOuter.includes("hoodie");
+    const outRgb = parseHexRgb(look.outer.warnaHex);
+    const shadeOut = (k: number) =>
+      `rgb(${clampChannel(outRgb.r * k)}, ${clampChannel(
+        outRgb.g * k
+      )}, ${clampChannel(outRgb.b * k)})`;
+
+    // Sculpted fleece hood behind collar when Outer is a Hoodie
+    if (isHoodie) {
+      const hoodPath = new Path2D();
+      hoodPath.moveTo(262, 166);
+      hoodPath.quadraticCurveTo(278, 76, 384, 72);
+      hoodPath.quadraticCurveTo(490, 76, 506, 166);
+      hoodPath.lineTo(458, 154);
+      hoodPath.quadraticCurveTo(384, 126, 310, 154);
+      hoodPath.closePath();
+      ctx.save();
+      ctx.fillStyle = shadeOut(0.88);
+      ctx.strokeStyle = shadeOut(0.65);
+      ctx.lineWidth = 2.4;
+      ctx.fill(hoodPath);
+      ctx.stroke(hoodPath);
+      ctx.restore();
+    }
+
+    // Cast shadow from open jacket edges onto the inner Top
+    ctx.save();
+    ctx.fillStyle = "rgba(15, 23, 42, 0.16)";
+    ctx.filter = "blur(6px)";
+    ctx.fillRect(318, 174, 16, 580);
+    ctx.fillRect(434, 174, 16, 580);
+    ctx.restore();
+
+    // Left open outer jacket panel + long sleeve
+    const leftOuter = new Path2D();
+    leftOuter.moveTo(298, 138);
+    leftOuter.lineTo(324, 172);
+    leftOuter.lineTo(330, isBlazer ? 748 : 776);
+    if (isBlazer) {
+      leftOuter.quadraticCurveTo(286, 784, 214, 778);
+    } else {
+      leftOuter.lineTo(214, 780);
+    }
+    leftOuter.lineTo(222, 346);
+    leftOuter.lineTo(154, 736);
+    leftOuter.lineTo(88, 718);
+    leftOuter.lineTo(194, 188);
+    leftOuter.closePath();
+
+    // Right open outer jacket panel + long sleeve
+    const rightOuter = new Path2D();
+    rightOuter.moveTo(470, 138);
+    rightOuter.lineTo(574, 188);
+    rightOuter.lineTo(680, 718);
+    rightOuter.lineTo(614, 736);
+    rightOuter.lineTo(546, 346);
+    rightOuter.lineTo(554, 780);
+    if (isBlazer) {
+      rightOuter.quadraticCurveTo(482, 784, 438, 748);
+    } else {
+      rightOuter.lineTo(438, 776);
+    }
+    rightOuter.lineTo(444, 172);
+    rightOuter.closePath();
+
+    paintStyledGarmentPath(
+      ctx,
+      leftOuter,
+      look.outer,
+      outerPhoto,
+      { x: 88, y: 138, w: 246, h: 648 },
+      24
+    );
+    paintStyledGarmentPath(
+      ctx,
+      rightOuter,
+      look.outer,
+      outerPhoto,
+      { x: 434, y: 138, w: 246, h: 648 },
+      24
+    );
+
+    // Specific outerwear tailoring details (notched blazer lapels / bomber trim & zipper / hoodie drawstrings)
+    ctx.save();
+    if (isBlazer) {
+      ctx.fillStyle = shadeOut(1.12);
+      ctx.strokeStyle = shadeOut(0.62);
+      ctx.lineWidth = 2.2;
+
+      const leftLapel = new Path2D();
+      leftLapel.moveTo(296, 140);
+      leftLapel.lineTo(326, 172);
+      leftLapel.lineTo(330, 462);
+      leftLapel.lineTo(278, 298);
+      leftLapel.lineTo(298, 268);
+      leftLapel.lineTo(276, 246);
+      leftLapel.closePath();
+      ctx.fill(leftLapel);
+      ctx.stroke(leftLapel);
+
+      const rightLapel = new Path2D();
+      rightLapel.moveTo(472, 140);
+      rightLapel.lineTo(492, 246);
+      rightLapel.lineTo(470, 268);
+      rightLapel.lineTo(490, 298);
+      rightLapel.lineTo(438, 462);
+      rightLapel.lineTo(442, 172);
+      rightLapel.closePath();
+      ctx.fill(rightLapel);
+      ctx.stroke(rightLapel);
+    } else if (isBomber) {
+      // Ribbed varsity collar + metallic open zipper teeth + ribbed hem bands
+      ctx.strokeStyle = shadeOut(0.74);
+      ctx.lineWidth = 14;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(296, 144);
+      ctx.lineTo(324, 174);
+      ctx.moveTo(472, 144);
+      ctx.lineTo(444, 174);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#CBD5E1";
+      ctx.lineWidth = 3.5;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(326, 176);
+      ctx.lineTo(330, 774);
+      ctx.moveTo(442, 176);
+      ctx.lineTo(438, 774);
+      ctx.stroke();
+    } else if (isHoodie) {
+      // Hoodie drawstrings & split kangaroo pocket lines
+      ctx.strokeStyle = "#E2E8F0";
+      ctx.lineWidth = 4;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(316, 172);
+      ctx.lineTo(312, 308);
+      ctx.moveTo(452, 172);
+      ctx.lineTo(456, 308);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  return {
+    dataUrl: canvas.toDataURL("image/jpeg", 0.92),
+    description,
+    isMultiLayer: true,
+  };
 }
 
 export default function Studio3DTab() {
@@ -1558,70 +2056,101 @@ export default function Studio3DTab() {
   const [loadingTryOnMap, setLoadingTryOnMap] = useState<
     Record<string, boolean>
   >({});
+  const [queuedTryOnMap, setQueuedTryOnMap] = useState<Record<string, number>>(
+    {}
+  );
   const [tryOnErrorMap, setTryOnErrorMap] = useState<Record<string, string>>(
     {}
   );
   const [latestTryOnError, setLatestTryOnError] = useState<string | null>(null);
+  const [autoRenderOnUpload, setAutoRenderOnUpload] = useState<boolean>(false);
+  const [batchProgress, setBatchProgress] = useState<BatchRenderProgress>({
+    isRunning: false,
+    completed: 0,
+    total: 5,
+  });
+  const [lightboxTarget, setLightboxTarget] = useState<{
+    look: CuratedLookVariation;
+    cacheKey: string;
+  } | null>(null);
+  const [lightboxMode, setLightboxMode] = useState<"side-by-side" | "slider">(
+    "side-by-side"
+  );
+  const [lightboxSliderPct, setLightboxSliderPct] = useState<number>(50);
+
+  // Shared 5 curated looks across Studio3DTab batch queue & FullBodyPhotoStage gallery
+  const fiveCuratedLooks = useMemo(
+    () => buildFiveCuratedLooks(items, cuacaAktif),
+    [items, cuacaAktif]
+  );
+
+  // Sequential queue (`concurrency: 1` + 1000ms cooldown) refs to protect Hugging Face ZeroGPU token limits
   const inFlightTryOnKeysRef = useRef<Set<string>>(new Set());
+  const tryOnQueueRef = useRef<
+    {
+      look: CuratedLookVariation;
+      session: FullBodyPhotoSession;
+      cacheKey: string;
+      forceRetry: boolean;
+    }[]
+  >([]);
+  const isQueueWorkerRunningRef = useRef<boolean>(false);
+  const lastGpuFinishAtRef = useRef<number>(0);
+  const activePhotoKeyRef = useRef<string | null>(null);
+  const cacheRef = useRef<Record<string, GeminiTryOnAuditResult>>({});
+  const bodyProfileRef = useRef(bodyProfile);
+  const fiveCuratedLooksRef = useRef<CuratedLookVariation[]>(fiveCuratedLooks);
+  const autoRenderOnUploadRef = useRef<boolean>(autoRenderOnUpload);
+  const batchSessionRef = useRef<{
+    active: boolean;
+    photoKey: string;
+    total: number;
+  } | null>(null);
 
-  const handlePhotoSessionChange = useCallback(
-    (nextSession: FullBodyPhotoSession) => {
-      setPhotoSession(nextSession);
-      setLatestTryOnError(null);
-    },
-    []
-  );
+  useEffect(() => {
+    cacheRef.current = geminiTryOnCache;
+  }, [geminiTryOnCache]);
 
-  const handleChangeCardCompareMode = useCallback(
-    (cacheKey: string, mode: TryOnCompareViewMode) => {
-      setCardCompareModes((prev) => ({
-        ...prev,
-        [cacheKey]: mode,
-      }));
-    },
-    []
-  );
+  useEffect(() => {
+    bodyProfileRef.current = bodyProfile;
+  }, [bodyProfile]);
 
-  const handleRenderGeminiLook = useCallback(
-    async (look: CuratedLookVariation) => {
-      if (!photoSession || !photoSession.preprocessed.imageBase64) {
-        const uploadMsg =
-          "Silakan unggah foto asli berformat JPEG, PNG, atau WebP terlebih dahulu.";
-        setLatestTryOnError(uploadMsg);
-        showToast(uploadMsg);
-        return;
+  useEffect(() => {
+    fiveCuratedLooksRef.current = fiveCuratedLooks;
+  }, [fiveCuratedLooks]);
+
+  useEffect(() => {
+    autoRenderOnUploadRef.current = autoRenderOnUpload;
+  }, [autoRenderOnUpload]);
+
+  // Close Before/After Lightbox on Escape key
+  useEffect(() => {
+    if (!lightboxTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setLightboxTarget(null);
       }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lightboxTarget]);
 
-      const cacheKey = buildTryOnCacheKey(
-        photoSession.preprocessed.photoKey,
-        look.id
-      );
+  const syncQueuedPositionsState = useCallback(() => {
+    const nextMap: Record<string, number> = {};
+    tryOnQueueRef.current.forEach((task, index) => {
+      nextMap[task.cacheKey] = index + 1;
+    });
+    setQueuedTryOnMap(nextMap);
+  }, []);
 
-      // Client Cache hit (`photo + lookId`): switch immediately to cached AI composite without re-calling API
-      if (geminiTryOnCache[cacheKey]) {
-        setCardCompareModes((prev) => ({ ...prev, [cacheKey]: "ai" }));
-        setLatestTryOnError(null);
-        setActiveAuditedLook({
-          photoKey: photoSession.preprocessed.photoKey,
-          cacheKey,
-          lookId: look.id,
-          lookJudul: look.judul,
-          peringkat: look.peringkat,
-        });
-        setTryOnErrorMap((prev) => {
-          if (!prev[cacheKey]) return prev;
-          const next = { ...prev };
-          delete next[cacheKey];
-          return next;
-        });
-        return;
-      }
-
-      // Duplicate in-flight guard
-      if (inFlightTryOnKeysRef.current.has(cacheKey)) {
-        return;
-      }
-
+  const executeSingleLookTryOn = useCallback(
+    async (
+      look: CuratedLookVariation,
+      session: FullBodyPhotoSession,
+      cacheKey: string,
+      isPartOfBatch: boolean
+    ): Promise<boolean> => {
+      const currentBody = bodyProfileRef.current;
       const wornItems = [
         look.atasan,
         look.bawahan,
@@ -1649,9 +2178,11 @@ export default function Studio3DTab() {
       });
 
       try {
-        // Clean garment reference (product photo or rendered flat-lay) for the HF try-on Space
-        let garmentReference: { dataUrl: string; description: string } | null =
-          null;
+        let garmentReference: {
+          dataUrl: string;
+          description: string;
+          isMultiLayer: boolean;
+        } | null = null;
         try {
           garmentReference = await renderGarmentReferenceImage(look);
         } catch {
@@ -1664,19 +2195,20 @@ export default function Studio3DTab() {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            imageBase64: photoSession.preprocessed.imageBase64,
-            mimeType: photoSession.preprocessed.mimeType,
+            imageBase64: session.preprocessed.imageBase64,
+            mimeType: session.preprocessed.mimeType,
             garmentImageBase64: garmentReference?.dataUrl,
             garmentMimeType: garmentReference ? "image/jpeg" : undefined,
+            garmentIsMultiLayer: garmentReference?.isMultiLayer ?? false,
             garmentDescription: garmentReference?.description,
             items: formattedPayloadItems,
-            tb: bodyProfile.tbCm,
-            bb: bodyProfile.bbKg,
-            recommendedSize: bodyProfile.size,
+            tb: currentBody.tbCm,
+            bb: currentBody.bbKg,
+            recommendedSize: currentBody.size,
             bodyProfile: {
-              tb: bodyProfile.tbCm,
-              bb: bodyProfile.bbKg,
-              recommendedSize: bodyProfile.size,
+              tb: currentBody.tbCm,
+              bb: currentBody.bbKg,
+              recommendedSize: currentBody.size,
             },
           }),
         });
@@ -1707,6 +2239,14 @@ export default function Studio3DTab() {
           throw new Error(exactApiError);
         }
 
+        // Ignore stale result if user replaced the photo while this request was running
+        if (
+          activePhotoKeyRef.current &&
+          activePhotoKeyRef.current !== session.preprocessed.photoKey
+        ) {
+          return false;
+        }
+
         const analysisPayload: GeminiStylingAnalysis = {
           fitScore:
             typeof data.fitScore === "number" && Number.isFinite(data.fitScore)
@@ -1721,12 +2261,12 @@ export default function Studio3DTab() {
             typeof data.fabricDrapeNote === "string" &&
             data.fabricDrapeNote.trim().length > 0
               ? data.fabricDrapeNote.trim()
-              : `Jatuh kain ukuran ${bodyProfile.size} proporsional mengikuti postur tubuh.`,
+              : `Jatuh kain ukuran ${currentBody.size} proporsional mengikuti postur tubuh.`,
           stylingVerdict:
             typeof data.stylingVerdict === "string" &&
             data.stylingVerdict.trim().length > 0
               ? data.stylingVerdict.trim()
-              : "Perpaduan warna dan siluet pakaian tampak proporsional serta serasi.",
+              : "Perpaduan warna dan lapisan pakaian tampak proporsional serta serasi.",
         };
 
         const generatedImageUrl =
@@ -1737,6 +2277,7 @@ export default function Studio3DTab() {
         const validSources: VirtualTryOnSource[] = [
           "idm-vton",
           "kolors-vton",
+          "oot-diffusion",
           "canvas-fallback",
         ];
         const tryOnSource: VirtualTryOnSource =
@@ -1745,22 +2286,25 @@ export default function Studio3DTab() {
           validSources.includes(data.tryOnSource)
             ? data.tryOnSource
             : "canvas-fallback";
+        const isFallback =
+          Boolean(data.isFallback) ||
+          !generatedImageUrl ||
+          tryOnSource === "canvas-fallback";
         const tryOnStatusNote =
           typeof data.tryOnStatusNote === "string" &&
           data.tryOnStatusNote.trim().length > 0
             ? data.tryOnStatusNote.trim()
             : generatedImageUrl
               ? "Foto realistis dihasilkan oleh AI Virtual Try-On (Hugging Face)."
-              : "Antrean GPU publik sedang sibuk, menampilkan komposit kanvas fotorealistis lokal.";
+              : "Antrean GPU publik sedang sibuk, menampilkan komposit kanvas fotorealistis berlapis.";
 
-        // Real HF try-on photo when available; otherwise graceful local canvas composite fallback
         const compositeImageUrl =
           generatedImageUrl ??
           (await renderGeminiCompositeOnCanvas(
-            photoSession,
+            session,
             look,
-            bodyProfile.tbCm,
-            bodyProfile.bbKg,
+            currentBody.tbCm,
+            currentBody.bbKg,
             analysisPayload
           ));
 
@@ -1768,6 +2312,7 @@ export default function Studio3DTab() {
           compositeImageUrl,
           generatedImageUrl,
           tryOnSource,
+          isFallback,
           tryOnStatusNote,
           fitScore: analysisPayload.fitScore,
           lightingFilter: analysisPayload.lightingFilter,
@@ -1775,6 +2320,10 @@ export default function Studio3DTab() {
           stylingVerdict: analysisPayload.stylingVerdict,
         };
 
+        cacheRef.current = {
+          ...cacheRef.current,
+          [cacheKey]: cachedEntry,
+        };
         setGeminiTryOnCache((prev) => ({
           ...prev,
           [cacheKey]: cachedEntry,
@@ -1784,17 +2333,21 @@ export default function Studio3DTab() {
           [cacheKey]: "ai",
         }));
         setActiveAuditedLook({
-          photoKey: photoSession.preprocessed.photoKey,
+          photoKey: session.preprocessed.photoKey,
           cacheKey,
           lookId: look.id,
           lookJudul: look.judul,
           peringkat: look.peringkat,
         });
-        showToast(
-          generatedImageUrl
-            ? `Foto Realistis AI & Audit Stylist untuk Look #${look.peringkat} siap ditampilkan!`
-            : `Antrean GPU sibuk — Look #${look.peringkat} ditampilkan dengan komposit kanvas lokal & Audit Stylist.`
-        );
+
+        if (!isPartOfBatch) {
+          showToast(
+            generatedImageUrl
+              ? `Foto Realistis AI & Audit Stylist untuk Look #${look.peringkat} siap ditampilkan!`
+              : `Antrean GPU sibuk — Look #${look.peringkat} ditampilkan dengan komposit kanvas berlapis. Klik 🔄 Ulangi Render kapan saja.`
+          );
+        }
+        return true;
       } catch (err) {
         const exactErrMsg =
           err instanceof Error ? err.message : String(err);
@@ -1803,13 +2356,399 @@ export default function Studio3DTab() {
           ...prev,
           [cacheKey]: exactErrMsg,
         }));
+        return false;
       } finally {
+        lastGpuFinishAtRef.current = Date.now();
         inFlightTryOnKeysRef.current.delete(cacheKey);
         setLoadingTryOnMap((prev) => ({ ...prev, [cacheKey]: false }));
       }
     },
-    [photoSession, geminiTryOnCache, bodyProfile, showToast]
+    [showToast]
   );
+
+  // Single sequential queue worker (`concurrency: 1` with 1-second cooldown between GPU jobs)
+  const drainSequentialTryOnQueue = useCallback(async () => {
+    if (isQueueWorkerRunningRef.current) return;
+    isQueueWorkerRunningRef.current = true;
+
+    try {
+      while (tryOnQueueRef.current.length > 0) {
+        const nextTask = tryOnQueueRef.current.shift()!;
+        syncQueuedPositionsState();
+
+        // Drop stale tasks if photo changed
+        if (
+          activePhotoKeyRef.current &&
+          nextTask.session.preprocessed.photoKey !== activePhotoKeyRef.current
+        ) {
+          continue;
+        }
+
+        // Skip if already cached and not an explicit retry
+        if (!nextTask.forceRetry && cacheRef.current[nextTask.cacheKey]) {
+          setCardCompareModes((prev) => ({
+            ...prev,
+            [nextTask.cacheKey]: "ai",
+          }));
+          if (
+            batchSessionRef.current?.active &&
+            batchSessionRef.current.photoKey ===
+              nextTask.session.preprocessed.photoKey
+          ) {
+            const doneCount = fiveCuratedLooksRef.current.filter(
+              (l) =>
+                Boolean(
+                  cacheRef.current[
+                    buildTryOnCacheKey(
+                      nextTask.session.preprocessed.photoKey,
+                      l.id
+                    )
+                  ]
+                )
+            ).length;
+            setBatchProgress({
+              isRunning: true,
+              completed: doneCount,
+              total: batchSessionRef.current.total,
+            });
+          }
+          continue;
+        }
+
+        // Enforce 1-second (1000ms) cooldown between consecutive HF ZeroGPU jobs
+        if (lastGpuFinishAtRef.current > 0) {
+          const elapsed = Date.now() - lastGpuFinishAtRef.current;
+          if (elapsed < 1000) {
+            await new Promise<void>((resolve) =>
+              setTimeout(resolve, 1000 - elapsed)
+            );
+          }
+        }
+
+        // Re-check photo freshness after cooldown sleep
+        if (
+          activePhotoKeyRef.current &&
+          nextTask.session.preprocessed.photoKey !== activePhotoKeyRef.current
+        ) {
+          continue;
+        }
+
+        const isBatchActive = Boolean(
+          batchSessionRef.current?.active &&
+            batchSessionRef.current.photoKey ===
+              nextTask.session.preprocessed.photoKey
+        );
+
+        await executeSingleLookTryOn(
+          nextTask.look,
+          nextTask.session,
+          nextTask.cacheKey,
+          isBatchActive
+        );
+
+        if (
+          batchSessionRef.current?.active &&
+          batchSessionRef.current.photoKey ===
+            nextTask.session.preprocessed.photoKey
+        ) {
+          const doneCount = fiveCuratedLooksRef.current.filter((l) =>
+            Boolean(
+              cacheRef.current[
+                buildTryOnCacheKey(nextTask.session.preprocessed.photoKey, l.id)
+              ]
+            )
+          ).length;
+          setBatchProgress({
+            isRunning: tryOnQueueRef.current.length > 0,
+            completed: doneCount,
+            total: batchSessionRef.current.total,
+          });
+        }
+      }
+
+      if (batchSessionRef.current?.active) {
+        const finishedPhotoKey = batchSessionRef.current.photoKey;
+        const totalLooks = batchSessionRef.current.total;
+        batchSessionRef.current = null;
+        const doneCount = fiveCuratedLooksRef.current.filter((l) =>
+          Boolean(
+            cacheRef.current[buildTryOnCacheKey(finishedPhotoKey, l.id)]
+          )
+        ).length;
+        setBatchProgress({
+          isRunning: false,
+          completed: doneCount,
+          total: totalLooks,
+        });
+        showToast(
+          `Selesai! ${doneCount}/${totalLooks} Look telah dirender. Klik foto hasil AI untuk membandingkan Foto Asli vs. Hasil AI.`
+        );
+      }
+    } finally {
+      isQueueWorkerRunningRef.current = false;
+      syncQueuedPositionsState();
+    }
+  }, [executeSingleLookTryOn, showToast, syncQueuedPositionsState]);
+
+  const startBatchRenderForSession = useCallback(
+    (session: FullBodyPhotoSession) => {
+      const looks = fiveCuratedLooksRef.current;
+      if (!session.preprocessed.imageBase64 || looks.length === 0) return;
+
+      const photoKey = session.preprocessed.photoKey;
+      const total = looks.length;
+      let alreadyCached = 0;
+      const uncachedTasks: {
+        look: CuratedLookVariation;
+        session: FullBodyPhotoSession;
+        cacheKey: string;
+        forceRetry: boolean;
+      }[] = [];
+
+      const cachedModeUpdates: Record<string, TryOnCompareViewMode> = {};
+
+      for (const look of looks) {
+        const ck = buildTryOnCacheKey(photoKey, look.id);
+        if (cacheRef.current[ck]) {
+          alreadyCached += 1;
+          cachedModeUpdates[ck] = "ai";
+        } else if (
+          !inFlightTryOnKeysRef.current.has(ck) &&
+          !tryOnQueueRef.current.some((t) => t.cacheKey === ck)
+        ) {
+          uncachedTasks.push({
+            look,
+            session,
+            cacheKey: ck,
+            forceRetry: false,
+          });
+        }
+      }
+
+      if (Object.keys(cachedModeUpdates).length > 0) {
+        setCardCompareModes((prev) => ({ ...prev, ...cachedModeUpdates }));
+      }
+
+      if (alreadyCached === total) {
+        const firstLook = looks[0];
+        const firstCk = buildTryOnCacheKey(photoKey, firstLook.id);
+        setActiveAuditedLook({
+          photoKey,
+          cacheKey: firstCk,
+          lookId: firstLook.id,
+          lookJudul: firstLook.judul,
+          peringkat: firstLook.peringkat,
+        });
+        setBatchProgress({ isRunning: false, completed: total, total });
+        showToast(
+          "Semua 5 Look sudah tersimpan di cache! Gunakan 🔄 Ulangi Render jika ingin merender ulang kartu tertentu."
+        );
+        return;
+      }
+
+      batchSessionRef.current = {
+        active: true,
+        photoKey,
+        total,
+      };
+      setBatchProgress({
+        isRunning: true,
+        completed: alreadyCached,
+        total,
+      });
+
+      if (uncachedTasks.length > 0) {
+        tryOnQueueRef.current.push(...uncachedTasks);
+        syncQueuedPositionsState();
+      }
+      void drainSequentialTryOnQueue();
+    },
+    [drainSequentialTryOnQueue, showToast, syncQueuedPositionsState]
+  );
+
+  const handlePhotoSessionChange = useCallback(
+    (nextSession: FullBodyPhotoSession) => {
+      activePhotoKeyRef.current = nextSession.preprocessed.photoKey;
+      // Clear pending queue tasks belonging to any previous photo
+      tryOnQueueRef.current = tryOnQueueRef.current.filter(
+        (t) =>
+          t.session.preprocessed.photoKey === nextSession.preprocessed.photoKey
+      );
+      batchSessionRef.current = null;
+      syncQueuedPositionsState();
+      setBatchProgress({
+        isRunning: false,
+        completed: fiveCuratedLooksRef.current.filter((l) =>
+          Boolean(
+            cacheRef.current[
+              buildTryOnCacheKey(nextSession.preprocessed.photoKey, l.id)
+            ]
+          )
+        ).length,
+        total: fiveCuratedLooksRef.current.length || 5,
+      });
+      setPhotoSession(nextSession);
+      setLatestTryOnError(null);
+
+      if (autoRenderOnUploadRef.current) {
+        startBatchRenderForSession(nextSession);
+      }
+    },
+    [startBatchRenderForSession, syncQueuedPositionsState]
+  );
+
+  const handleChangeCardCompareMode = useCallback(
+    (cacheKey: string, mode: TryOnCompareViewMode) => {
+      setCardCompareModes((prev) => ({
+        ...prev,
+        [cacheKey]: mode,
+      }));
+    },
+    []
+  );
+
+  const handleGenerateAllFiveLooks = useCallback(() => {
+    if (!photoSession || !photoSession.preprocessed.imageBase64) {
+      const uploadMsg =
+        "Silakan unggah foto full-body terlebih dahulu sebelum merender 5 Look sekaligus.";
+      setLatestTryOnError(uploadMsg);
+      showToast(uploadMsg);
+      return;
+    }
+    startBatchRenderForSession(photoSession);
+  }, [photoSession, showToast, startBatchRenderForSession]);
+
+  const handleRenderGeminiLook = useCallback(
+    (look: CuratedLookVariation, options?: { forceRetry?: boolean }) => {
+      if (!photoSession || !photoSession.preprocessed.imageBase64) {
+        const uploadMsg =
+          "Silakan unggah foto asli berformat JPEG, PNG, atau WebP terlebih dahulu.";
+        setLatestTryOnError(uploadMsg);
+        showToast(uploadMsg);
+        return;
+      }
+
+      const forceRetry = Boolean(options?.forceRetry);
+      activePhotoKeyRef.current = photoSession.preprocessed.photoKey;
+      const cacheKey = buildTryOnCacheKey(
+        photoSession.preprocessed.photoKey,
+        look.id
+      );
+
+      // Client Cache hit (`photo + lookId`): switch immediately to cached AI composite unless retrying
+      if (!forceRetry && cacheRef.current[cacheKey]) {
+        setCardCompareModes((prev) => ({ ...prev, [cacheKey]: "ai" }));
+        setLatestTryOnError(null);
+        setActiveAuditedLook({
+          photoKey: photoSession.preprocessed.photoKey,
+          cacheKey,
+          lookId: look.id,
+          lookJudul: look.judul,
+          peringkat: look.peringkat,
+        });
+        setTryOnErrorMap((prev) => {
+          if (!prev[cacheKey]) return prev;
+          const next = { ...prev };
+          delete next[cacheKey];
+          return next;
+        });
+        return;
+      }
+
+      // Guard against duplicate in-flight or already-queued job
+      if (
+        inFlightTryOnKeysRef.current.has(cacheKey) ||
+        tryOnQueueRef.current.some((t) => t.cacheKey === cacheKey)
+      ) {
+        return;
+      }
+
+      tryOnQueueRef.current.push({
+        look,
+        session: photoSession,
+        cacheKey,
+        forceRetry,
+      });
+      syncQueuedPositionsState();
+      void drainSequentialTryOnQueue();
+    },
+    [
+      photoSession,
+      showToast,
+      syncQueuedPositionsState,
+      drainSequentialTryOnQueue,
+    ]
+  );
+
+  const handleOpenLightbox = useCallback(
+    (look: CuratedLookVariation, cacheKey: string) => {
+      setLightboxTarget({ look, cacheKey });
+      setLightboxSliderPct(50);
+    },
+    []
+  );
+
+  const activeLightboxData = useMemo(() => {
+    if (!lightboxTarget || !photoSession) return null;
+    const modalAudit = geminiTryOnCache[lightboxTarget.cacheKey];
+    if (!modalAudit) return null;
+    const modalLook = lightboxTarget.look;
+    const isModalLoading = Boolean(loadingTryOnMap[lightboxTarget.cacheKey]);
+    const modalQueuePos = queuedTryOnMap[lightboxTarget.cacheKey] ?? 0;
+    const modalItems = [
+      { label: "Atasan", item: modalLook.atasan },
+      { label: "Outer", item: modalLook.outer },
+      { label: "Bawahan", item: modalLook.bawahan },
+      { label: "Alas Kaki", item: modalLook.alasKaki },
+      { label: "Aksesoris", item: modalLook.aksesoris },
+    ].filter(
+      (entry): entry is { label: string; item: GarmentItem } =>
+        Boolean(entry.item)
+    );
+    const sourceBadgeLabel =
+      modalAudit.tryOnSource === "idm-vton"
+        ? "IDM-VTON (Hugging Face GPU)"
+        : modalAudit.tryOnSource === "kolors-vton"
+          ? "Kolors VTON (Hugging Face GPU)"
+          : modalAudit.tryOnSource === "oot-diffusion"
+            ? "OOTDiffusion (Hugging Face GPU)"
+            : "Komposit Kanvas Berlapis";
+
+    return {
+      modalAudit,
+      modalLook,
+      isModalLoading,
+      modalQueuePos,
+      modalItems,
+      sourceBadgeLabel,
+      originalPhotoUrl: photoSession.preprocessed.dataUrl,
+    };
+  }, [
+    lightboxTarget,
+    photoSession,
+    geminiTryOnCache,
+    loadingTryOnMap,
+    queuedTryOnMap,
+  ]);
+
+  const handleDownloadLightboxResult = useCallback(() => {
+    if (!activeLightboxData) return;
+    const src = activeLightboxData.modalAudit.compositeImageUrl;
+    if (!src) return;
+    const ext = src.startsWith("data:image/png")
+      ? "png"
+      : src.startsWith("data:image/webp")
+        ? "webp"
+        : "jpg";
+    const link = document.createElement("a");
+    if (!src.startsWith("data:")) {
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+    }
+    link.download = `wearwise-hasil-ai-look-${activeLightboxData.modalLook.peringkat}-skor-${activeLightboxData.modalLook.skor}.${ext}`;
+    link.href = src;
+    link.click();
+  }, [activeLightboxData]);
 
   const activeAuditEntry = useMemo(() => {
     if (
@@ -2430,6 +3369,7 @@ export default function Studio3DTab() {
               <FullBodyPhotoStage
                 items={items}
                 cuacaAktif={cuacaAktif}
+                curatedLooks={fiveCuratedLooks}
                 tbCm={tbCm}
                 bbKg={bbKg}
                 recommendedSize={bodyProfile.size}
@@ -2441,8 +3381,14 @@ export default function Studio3DTab() {
                 cardCompareModes={cardCompareModes}
                 onChangeCardCompareMode={handleChangeCardCompareMode}
                 loadingTryOnMap={loadingTryOnMap}
+                queuedTryOnMap={queuedTryOnMap}
                 tryOnErrorMap={tryOnErrorMap}
                 onRenderGeminiLook={handleRenderGeminiLook}
+                batchProgress={batchProgress}
+                onGenerateAllLooks={handleGenerateAllFiveLooks}
+                autoRenderOnUpload={autoRenderOnUpload}
+                onAutoRenderOnUploadChange={setAutoRenderOnUpload}
+                onOpenLightbox={handleOpenLightbox}
                 onVectorPreviewsChange={setVectorPreviewsMap}
               />
             </div>
@@ -2563,17 +3509,37 @@ export default function Studio3DTab() {
               </div>
 
               <div className="flex items-start gap-3">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={
-                    activeAuditEntry.compareMode === "ai"
-                      ? activeAuditEntry.result.compositeImageUrl
-                      : (vectorPreviewsMap[activeAuditEntry.lookId] ??
-                        activeAuditEntry.result.compositeImageUrl)
-                  }
-                  alt={`Hasil Gemini AI - Look #${activeAuditEntry.peringkat}`}
-                  className="w-20 h-28 rounded-xl object-cover border border-[#E2E8F0] bg-slate-100 shrink-0"
-                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const matchedLook = fiveCuratedLooks.find(
+                      (l) => l.id === activeAuditEntry.lookId
+                    );
+                    if (matchedLook) {
+                      handleOpenLightbox(
+                        matchedLook,
+                        activeAuditEntry.cacheKey
+                      );
+                    }
+                  }}
+                  title="Klik untuk membuka perbandingan Foto Asli vs. Hasil AI"
+                  className="group relative w-20 h-28 rounded-xl overflow-hidden border border-[#E2E8F0] bg-slate-100 shrink-0 cursor-zoom-in"
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={
+                      activeAuditEntry.compareMode === "ai"
+                        ? activeAuditEntry.result.compositeImageUrl
+                        : (vectorPreviewsMap[activeAuditEntry.lookId] ??
+                          activeAuditEntry.result.compositeImageUrl)
+                    }
+                    alt={`Hasil Gemini AI - Look #${activeAuditEntry.peringkat}`}
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                  />
+                  <span className="absolute bottom-1 inset-x-1 py-0.5 rounded bg-slate-900/75 text-[9px] font-bold text-white text-center">
+                    Asli vs. AI
+                  </span>
+                </button>
                 <div className="min-w-0 flex-1 space-y-1">
                   <p className="text-xs font-bold text-[#0F172A] truncate">
                     Look #{activeAuditEntry.peringkat} •{" "}
@@ -2602,8 +3568,8 @@ export default function Studio3DTab() {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
-                <div className="inline-flex flex-1 items-center p-0.5 rounded-xl bg-white border border-[#E2E8F0]">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex flex-1 min-w-[12rem] items-center p-0.5 rounded-xl bg-white border border-[#E2E8F0]">
                   <button
                     type="button"
                     onClick={() =>
@@ -2639,6 +3605,25 @@ export default function Studio3DTab() {
                     <span>Overlay Vektor</span>
                   </button>
                 </div>
+
+                {activeAuditEntry.result.isFallback && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const matchedLook = fiveCuratedLooks.find(
+                        (l) => l.id === activeAuditEntry.lookId
+                      );
+                      if (matchedLook) {
+                        handleRenderGeminiLook(matchedLook, {
+                          forceRetry: true,
+                        });
+                      }
+                    }}
+                    className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 text-[11px] font-bold shadow-2xs cursor-pointer shrink-0"
+                  >
+                    <span>🔄 Ulangi Render</span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -2860,6 +3845,273 @@ export default function Studio3DTab() {
           </div>
         </div>
       </div>
+      {/* BEFORE VS. AFTER (FOTO ASLI VS. HASIL AI) LIGHTBOX MODAL */}
+      {activeLightboxData && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Perbandingan Foto Asli vs. Hasil AI"
+          onClick={() => setLightboxTarget(null)}
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-4xl rounded-3xl bg-white border border-[#E2E8F0] shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+          >
+            {/* Modal Header */}
+            <div className="px-4 sm:px-6 py-4 border-b border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#0F5132] text-white text-[11px] font-bold">
+                    <Maximize2 className="w-3 h-3 text-[#10B981]" />
+                    <span>Foto Asli vs. Hasil AI</span>
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-white border border-[#E2E8F0] text-[11px] font-bold text-[#0F172A]">
+                    Look #{activeLightboxData.modalLook.peringkat} • Skor S:{" "}
+                    {activeLightboxData.modalLook.skor}/100
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-[#ECFDF5] border border-[#10B981]/30 text-[11px] font-bold text-[#0F5132]">
+                    Skor Fit AI: {activeLightboxData.modalAudit.fitScore}/100
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-[10px] font-semibold text-slate-600">
+                    {activeLightboxData.sourceBadgeLabel}
+                  </span>
+                </div>
+                <h3 className="text-sm sm:text-base font-bold text-[#0F172A]">
+                  {activeLightboxData.modalLook.judul}
+                </h3>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="inline-flex items-center p-0.5 rounded-xl bg-white border border-[#E2E8F0]">
+                  <button
+                    type="button"
+                    onClick={() => setLightboxMode("side-by-side")}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      lightboxMode === "side-by-side"
+                        ? "bg-[#0F5132] text-white"
+                        : "text-slate-600 hover:text-[#0F172A]"
+                    }`}
+                  >
+                    <Columns2 className="w-3.5 h-3.5" />
+                    <span>Berdampingan</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLightboxMode("slider")}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      lightboxMode === "slider"
+                        ? "bg-[#0F5132] text-white"
+                        : "text-slate-600 hover:text-[#0F172A]"
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>Slider Geser</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setLightboxTarget(null)}
+                  aria-label="Tutup jendela perbandingan"
+                  className="p-2 rounded-xl bg-white hover:bg-slate-100 border border-[#E2E8F0] text-slate-600 hover:text-[#0F172A] transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-4 sm:p-6 overflow-y-auto space-y-4 bg-white">
+              {lightboxMode === "side-by-side" ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {/* BEFORE: FOTO ASLI */}
+                  <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] overflow-hidden flex flex-col">
+                    <div className="px-3.5 py-2 border-b border-[#E2E8F0] bg-white flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-700">
+                        Foto Asli (Sebelum)
+                      </span>
+                      <span className="text-[10px] font-semibold text-slate-400">
+                        Input Pengguna
+                      </span>
+                    </div>
+                    <div className="h-80 sm:h-96 flex items-center justify-center p-2 bg-slate-100">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={activeLightboxData.originalPhotoUrl}
+                        alt="Foto Asli Sebelum Virtual Try-On"
+                        className="max-w-full max-h-full object-contain rounded-lg"
+                      />
+                    </div>
+                  </div>
+
+                  {/* AFTER: HASIL AI */}
+                  <div className="rounded-2xl border border-[#10B981]/45 bg-[#ECFDF5]/30 overflow-hidden flex flex-col">
+                    <div className="px-3.5 py-2 border-b border-[#10B981]/30 bg-[#ECFDF5] flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#0F5132]">
+                        <Sparkles className="w-3.5 h-3.5 text-[#10B981]" />
+                        <span>Hasil AI (Sesudah)</span>
+                      </span>
+                      <span className="truncate text-[10px] font-semibold text-[#0F5132]">
+                        {activeLightboxData.modalAudit.lightingFilter}
+                      </span>
+                    </div>
+                    <div className="relative h-80 sm:h-96 flex items-center justify-center p-2 bg-slate-100">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={activeLightboxData.modalAudit.compositeImageUrl}
+                        alt={`Hasil AI Look #${activeLightboxData.modalLook.peringkat}`}
+                        className="max-w-full max-h-full object-contain rounded-lg"
+                      />
+                      {(activeLightboxData.isModalLoading ||
+                        activeLightboxData.modalQueuePos > 0) && (
+                        <div className="absolute inset-0 bg-slate-900/55 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2 text-white p-4 text-center">
+                          <Loader2 className="w-7 h-7 text-[#10B981] animate-spin" />
+                          <p className="text-xs font-bold">
+                            {activeLightboxData.isModalLoading
+                              ? "Merender Ulang Foto Realistis AI..."
+                              : `Menunggu Antrean GPU (#${activeLightboxData.modalQueuePos})...`}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                /* INTERACTIVE SPLIT SLIDER VIEW */
+                <div className="space-y-3">
+                  <div className="relative h-88 sm:h-[420px] rounded-2xl border border-[#E2E8F0] bg-slate-100 overflow-hidden select-none">
+                    {/* Base Layer: Hasil AI (After) */}
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={activeLightboxData.modalAudit.compositeImageUrl}
+                      alt={`Hasil AI Look #${activeLightboxData.modalLook.peringkat}`}
+                      className="absolute inset-0 w-full h-full object-contain"
+                    />
+                    {/* Clipped Top Layer: Foto Asli (Before) */}
+                    <div
+                      className="absolute inset-0 overflow-hidden"
+                      style={{
+                        clipPath: `inset(0 ${100 - lightboxSliderPct}% 0 0)`,
+                      }}
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={activeLightboxData.originalPhotoUrl}
+                        alt="Foto Asli Sebelum Virtual Try-On"
+                        className="w-full h-full object-contain bg-slate-100"
+                      />
+                    </div>
+
+                    {/* Divider Line */}
+                    <div
+                      className="pointer-events-none absolute inset-y-0 w-0.5 bg-[#10B981] shadow-[0_0_8px_rgba(16,185,129,0.8)]"
+                      style={{ left: `${lightboxSliderPct}%` }}
+                    />
+
+                    <span className="pointer-events-none absolute top-3 left-3 px-2.5 py-1 rounded-full bg-slate-900/75 text-white text-[11px] font-bold">
+                      Foto Asli
+                    </span>
+                    <span className="pointer-events-none absolute top-3 right-3 px-2.5 py-1 rounded-full bg-[#0F5132]/90 text-white text-[11px] font-bold">
+                      Hasil AI
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-3 px-1">
+                    <span className="text-xs font-semibold text-slate-600 shrink-0">
+                      Foto Asli
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={lightboxSliderPct}
+                      onChange={(e) =>
+                        setLightboxSliderPct(Number(e.target.value))
+                      }
+                      aria-label="Geser perbandingan Foto Asli dan Hasil AI"
+                      className="w-full accent-[#0F5132] cursor-pointer"
+                    />
+                    <span className="text-xs font-bold text-[#0F5132] shrink-0">
+                      Hasil AI
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* Outfit Layer Chips + Styling Verdict */}
+              <div className="rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeLightboxData.modalItems.map(({ label, item }) => (
+                    <span
+                      key={`${label}-${item.id}`}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white border border-[#E2E8F0] text-[11px] font-semibold text-[#0F172A]"
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-full border border-slate-300 shrink-0"
+                        style={{ backgroundColor: item.warnaHex }}
+                      />
+                      <strong className="text-[#0F5132]">{label}:</strong>
+                      <span>{item.nama}</span>
+                    </span>
+                  ))}
+                </div>
+
+                <p className="text-xs text-[#0F172A] leading-relaxed">
+                  <strong className="text-[#0F5132]">
+                    Verdict AI Stylist:
+                  </strong>{" "}
+                  {activeLightboxData.modalAudit.stylingVerdict}
+                </p>
+                <p className="text-[11px] text-slate-600 leading-snug">
+                  <strong className="text-[#0F5132]">Jatuh Kain:</strong>{" "}
+                  {activeLightboxData.modalAudit.fabricDrapeNote}
+                </p>
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="px-4 sm:px-6 py-3.5 border-t border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2.5">
+              <button
+                type="button"
+                onClick={() => setLightboxTarget(null)}
+                className="px-4 py-2 rounded-xl bg-white hover:bg-slate-100 border border-[#E2E8F0] text-xs font-bold text-slate-700 transition-colors cursor-pointer"
+              >
+                Tutup
+              </button>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {activeLightboxData.modalAudit.isFallback && (
+                  <button
+                    type="button"
+                    disabled={
+                      activeLightboxData.isModalLoading ||
+                      activeLightboxData.modalQueuePos > 0
+                    }
+                    onClick={() =>
+                      handleRenderGeminiLook(activeLightboxData.modalLook, {
+                        forceRetry: true,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 disabled:opacity-50 border border-amber-300 text-amber-950 text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    <span>🔄 Ulangi Render</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleDownloadLightboxResult}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F5132] hover:bg-[#0c4128] text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                >
+                  <Download className="w-4 h-4 text-[#10B981]" />
+                  <span>Unduh Hasil AI</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }
