@@ -32,6 +32,8 @@ export interface GeminiTryOnRequestPayload {
   /** Clean white-background full-outfit flat-lay collage (Upper: Outer/Top, Lower: Pants/Bottom). */
   garmentImageBase64?: string;
   garmentMimeType?: string;
+  /** Confirms client rendered the combined multi-layer Outer + Top + Pants studio collage. */
+  garmentIsMultiLayer?: boolean;
   /** Confirms client rendered the combined Upper (Outer/Top) + Lower (Pants) studio collage. */
   garmentIsFullOutfitCollage?: boolean;
   /** Rich English outfit description for VTON models that accept text conditioning. */
@@ -53,7 +55,11 @@ export interface GeminiStylingAnalysis {
   stylingVerdict: string;
 }
 
-export type VirtualTryOnSource = "cat-vton" | "kolors-vton" | "oot-diffusion";
+export type VirtualTryOnSource =
+  | "idm-vton"
+  | "cat-vton"
+  | "kolors-vton"
+  | "oot-diffusion";
 
 export interface EyewearOverlayPlacement {
   style: "sunglasses" | "glasses";
@@ -122,16 +128,16 @@ const PATTERN_DESCRIPTORS: Record<string, string> = {
 const SYSTEM_INSTRUCTION =
   'You are an expert AI fashion stylist and studio lighting analyst. Analyze the user full-body photo, posture, ambient lighting, and the complete head-to-toe outfit (top, outerwear, pants/trousers, footwear, and eyewear/accessories) with their TB (height in cm), BB (weight in kg), and recommendedSize. Return ONLY a pure JSON object matching { "fitScore": number, "lightingFilter": string, "fabricDrapeNote": string, "stylingVerdict": string } without markdown code fences. Rules: fitScore must be an integer from 0 to 100; lightingFilter, fabricDrapeNote, and stylingVerdict must all be written in natural, concise Indonesian.';
 
-const HF_CATVTON_SPACE = "zhengchong/CatVTON";
+const HF_IDM_VTON_SPACE = "yisol/IDM-VTON";
 const HF_KOLORS_SPACE = "Kwai-Kolors/Kolors-Virtual-Try-On";
 const HF_OOTD_SPACE = "levihsu/OOTDiffusion";
 
 // Safely bounded within Vercel Hobby `maxDuration = 60` seconds.
 const GEMINI_TIMEOUT_MS = 22_000;
-const HF_CATVTON_TIMEOUT_MS = 38_000;
-const HF_KOLORS_TIMEOUT_MS = 26_000;
-const HF_OOTD_TIMEOUT_MS = 24_000;
-const HF_TOTAL_BUDGET_MS = 50_000;
+const HF_IDM_VTON_TIMEOUT_MS = 28_000;
+const HF_KOLORS_TIMEOUT_MS = 20_000;
+const HF_OOTD_TIMEOUT_MS = 20_000;
+const HF_TOTAL_BUDGET_MS = 52_000;
 
 function sanitizeText(input: unknown, maxLen = 80): string {
   if (typeof input !== "string") return "";
@@ -304,7 +310,7 @@ function buildFullOutfitDescription(
   const pat = (raw?: string) => {
     const p = sanitizeText(raw, 30).toLowerCase();
     if (p.includes("garis")) return "striped ";
-    if (p.includes("kotak")) return "plaid ";
+    if (p.includes("kotak")) return "plaid checkered ";
     return "";
   };
 
@@ -312,10 +318,16 @@ function buildFullOutfitDescription(
     ? (() => {
         const lower = outer.name.toLowerCase();
         const c = describeColorInEnglish(outer.color, outer.hex);
-        if (lower.includes("blazer")) return `casual ${pat(outer.pattern)}${c} blazer`;
+        if (lower.includes("blazer")) return `casual ${pat(outer.pattern)}${c} tailored blazer`;
         if (lower.includes("bomber")) return `${pat(outer.pattern)}${c} bomber jacket`;
         if (lower.includes("hoodie")) return `${pat(outer.pattern)}${c} fleece zip hoodie`;
-        return `${pat(outer.pattern)}${c} jacket`;
+        if (lower.includes("cardigan") || lower.includes("kardigan"))
+          return `${pat(outer.pattern)}${c} knit cardigan`;
+        if (lower.includes("denim") || lower.includes("jeans"))
+          return `${pat(outer.pattern)}${c} denim trucker jacket`;
+        if (lower.includes("rompi") || lower.includes("vest"))
+          return `${pat(outer.pattern)}${c} vest`;
+        return `${pat(outer.pattern)}${c} outer jacket`;
       })()
     : "";
 
@@ -323,10 +335,13 @@ function buildFullOutfitDescription(
     ? (() => {
         const lower = top.name.toLowerCase();
         const c = describeColorInEnglish(top.color, top.hex);
-        if (lower.includes("oxford")) return `${pat(top.pattern)}${c} oxford shirt`;
-        if (lower.includes("kemeja")) return `${pat(top.pattern)}${c} button-down shirt`;
-        if (lower.includes("kaos") || lower.includes("t-shirt"))
-          return `${pat(top.pattern)}${c} ${lower.includes("oversized") ? "oversized " : ""}t-shirt`;
+        if (lower.includes("oxford")) return `${pat(top.pattern)}${c} oxford button-down shirt`;
+        if (lower.includes("flanel") || lower.includes("flannel"))
+          return `${pat(top.pattern)}${c} flannel button-down shirt`;
+        if (lower.includes("kemeja")) return `${pat(top.pattern)}${c} collared button-down shirt`;
+        if (lower.includes("polo")) return `${pat(top.pattern)}${c} polo shirt`;
+        if (lower.includes("kaos") || lower.includes("t-shirt") || lower.includes("tee"))
+          return `${pat(top.pattern)}${c} ${lower.includes("oversized") ? "oversized " : ""}crewneck t-shirt`;
         return `${pat(top.pattern)}${c} shirt`;
       })()
     : "";
@@ -335,29 +350,36 @@ function buildFullOutfitDescription(
     ? (() => {
         const lower = bottom.name.toLowerCase();
         const c = describeColorInEnglish(bottom.color, bottom.hex);
+        if (lower.includes("pendek") || lower.includes("short"))
+          return `${pat(bottom.pattern)}${c} casual shorts`;
         if (lower.includes("jeans") || lower.includes("denim"))
-          return `${pat(bottom.pattern)}${c} jeans`;
+          return `${pat(bottom.pattern)}${c} denim jeans pants`;
         if (lower.includes("chino")) return `${pat(bottom.pattern)}${c} chino pants`;
-        if (lower.includes("bahan")) return `${pat(bottom.pattern)}${c} tailored trousers`;
+        if (lower.includes("kargo") || lower.includes("cargo"))
+          return `${pat(bottom.pattern)}${c} cargo pants`;
+        if (lower.includes("bahan") || lower.includes("ankle"))
+          return `${pat(bottom.pattern)}${c} tailored trousers pants`;
         return `${pat(bottom.pattern)}${c} pants`;
       })()
     : "";
 
   let desc = "";
   if (outerPart && topPart && bottomPart) {
-    desc = `${outerPart} layered open over a ${topPart} paired with ${bottomPart}`;
+    desc = `layered outfit featuring an open ${outerPart} worn over a ${topPart}, paired with ${bottomPart}`;
   } else if (topPart && bottomPart) {
-    desc = `${topPart} paired with ${bottomPart}`;
+    desc = `complete outfit featuring a ${topPart} paired with ${bottomPart}`;
   } else if (outerPart && bottomPart) {
-    desc = `${outerPart} paired with ${bottomPart}`;
+    desc = `complete outfit featuring a ${outerPart} paired with ${bottomPart}`;
+  } else if (outerPart && topPart) {
+    desc = `layered upper outfit featuring an open ${outerPart} worn over a ${topPart}`;
   } else {
     desc = topPart || outerPart || bottomPart || "";
   }
 
   return (
-    desc.replace(/\s+/g, " ").trim().slice(0, 190) ||
-    sanitizeText(fallbackDescription, 180) ||
-    "complete smart casual outfit"
+    desc.replace(/\s+/g, " ").trim().slice(0, 220) ||
+    sanitizeText(fallbackDescription, 200) ||
+    "complete smart casual layered outfit with shirt and pants"
   );
 }
 
@@ -981,14 +1003,19 @@ async function runGeminiStylingAudit(params: {
 }
 
 // ---------------------------------------------------------------------------
-// Full-Body VTON Cascade: CatVTON (`overall`) -> Kolors -> OOTDiffusion (`Dresses`)
+// Multi-Space VTON Fallback Chain:
+// 1. yisol/IDM-VTON (`/tryon`)
+// 2. Kwai-Kolors/Kolors-Virtual-Try-On (`/tryon`)
+// 3. levihsu/OOTDiffusion (`/process_hd`)
 // ---------------------------------------------------------------------------
 
 type HfToken = `hf_${string}`;
 
 function resolveHfToken(): HfToken | undefined {
-  const token = process.env.HF_TOKEN?.trim();
-  return token && token.startsWith("hf_") ? (token as HfToken) : undefined;
+  const raw = process.env.HF_TOKEN?.trim();
+  if (!raw) return undefined;
+  const cleaned = raw.replace(/^['"]+|['"]+$/g, "").trim();
+  return cleaned.startsWith("hf_") ? (cleaned as HfToken) : undefined;
 }
 
 function extractImageReference(
@@ -1071,10 +1098,10 @@ interface HfSpaceAdapter {
 
 const HF_SPACE_ADAPTERS: HfSpaceAdapter[] = [
   {
-    spaceId: HF_CATVTON_SPACE,
-    source: "cat-vton",
-    label: "CatVTON Full-Body (Overall)",
-    timeoutMs: HF_CATVTON_TIMEOUT_MS,
+    spaceId: HF_IDM_VTON_SPACE,
+    source: "idm-vton",
+    label: "IDM-VTON",
+    timeoutMs: HF_IDM_VTON_TIMEOUT_MS,
     predict: async (client, input) => {
       const personEditorPayload = {
         background: handle_file(input.person),
@@ -1082,31 +1109,31 @@ const HF_SPACE_ADAPTERS: HfSpaceAdapter[] = [
         composite: null,
       };
       try {
-        const result = await client.predict("/submit_function", {
-          person_image: personEditorPayload,
-          cloth_image: handle_file(input.garment),
-          cloth_type: "overall",
-          num_inference_steps: 30,
-          guidance_scale: 2.5,
+        const result = await client.predict("/tryon", {
+          dict: personEditorPayload,
+          garm_img: handle_file(input.garment),
+          garment_des: input.garmentDescription,
+          is_checked: true,
+          is_checked_crop: false,
+          denoise_steps: 30,
           seed: 42,
-          show_type: "result only",
         });
         return result.data;
       } catch (err: unknown) {
         const msg = errorMessageOf(err, "").toLowerCase();
         if (
-          msg.includes("endpoint") ||
-          msg.includes("submit_function") ||
-          msg.includes("parameter")
+          msg.includes("parameter") ||
+          msg.includes("keyword") ||
+          msg.includes("argument")
         ) {
-          const fallbackRes = await client.predict(0, [
+          const fallbackRes = await client.predict("/tryon", [
             personEditorPayload,
             handle_file(input.garment),
-            "overall",
+            input.garmentDescription,
+            true,
+            false,
             30,
-            2.5,
             42,
-            "result only",
           ]);
           return fallbackRes.data;
         }
@@ -1117,7 +1144,7 @@ const HF_SPACE_ADAPTERS: HfSpaceAdapter[] = [
   {
     spaceId: HF_KOLORS_SPACE,
     source: "kolors-vton",
-    label: "Kolors Full-Outfit VTON",
+    label: "Kolors Virtual Try-On",
     timeoutMs: HF_KOLORS_TIMEOUT_MS,
     predict: async (client, input) => {
       const result = await client.predict("/tryon", [
@@ -1132,33 +1159,18 @@ const HF_SPACE_ADAPTERS: HfSpaceAdapter[] = [
   {
     spaceId: HF_OOTD_SPACE,
     source: "oot-diffusion",
-    label: "OOTDiffusion Full-Body",
+    label: "OOTDiffusion HD",
     timeoutMs: HF_OOTD_TIMEOUT_MS,
     predict: async (client, input) => {
-      try {
-        // Full-body Dress Code endpoint using `category: "Dresses"` (with automatic fallback to `"Dress"`)
-        const result = await client.predict("/process_dc", [
-          handle_file(input.person),
-          handle_file(input.garment),
-          "Dresses",
-          1,
-          20,
-          2.0,
-          -1,
-        ]);
-        return result.data;
-      } catch {
-        const fallbackResult = await client.predict("/process_dc", [
-          handle_file(input.person),
-          handle_file(input.garment),
-          "Dress",
-          1,
-          20,
-          2.0,
-          -1,
-        ]);
-        return fallbackResult.data;
-      }
+      const result = await client.predict("/process_hd", [
+        handle_file(input.person),
+        handle_file(input.garment),
+        1,
+        20,
+        2.0,
+        -1,
+      ]);
+      return result.data;
     },
   },
 ];
@@ -1171,7 +1183,31 @@ type HfTryOnOutcome =
       spaceId: string;
       label: string;
     }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; failures: string[] };
+
+function formatShortSpaceFailure(spaceId: string, rawErr: string): string {
+  const shortSpace = spaceId.split("/").pop() || spaceId;
+  const cleaned = rawErr
+    .replace(/<[^>]*>/g, " ")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 72);
+  return `${shortSpace}: ${cleaned || "gagal terhubung"}`;
+}
+
+function summarizeShortVtonError(
+  failures: string[],
+  hasHfToken: boolean
+): string {
+  const base =
+    failures.length > 0
+      ? failures.join("; ")
+      : "Semua Space VTON tidak merespons";
+  const withTokenHint = !hasHfToken ? `${base}; HF_TOKEN belum diset` : base;
+  return withTokenHint.slice(0, 180);
+}
 
 async function runHuggingFaceFullBodyTryOn(
   input: HfTryOnInput
@@ -1182,8 +1218,13 @@ async function runHuggingFaceFullBodyTryOn(
 
   for (const adapter of HF_SPACE_ADAPTERS) {
     const remainingBudget = HF_TOTAL_BUDGET_MS - (Date.now() - startedAt);
-    if (remainingBudget < 7_000) {
-      failures.push(`${adapter.spaceId}: sisa waktu antrean tidak mencukupi`);
+    if (remainingBudget < 6_000) {
+      failures.push(
+        formatShortSpaceFailure(
+          adapter.spaceId,
+          "sisa waktu antrean habis"
+        )
+      );
       break;
     }
     const timeoutMs = Math.min(adapter.timeoutMs, remainingBudget);
@@ -1193,7 +1234,7 @@ async function runHuggingFaceFullBodyTryOn(
       const attempt = (async () => {
         client = await Client.connect(
           adapter.spaceId,
-          token ? { token } : {}
+          token ? { token } : undefined
         );
         const rawData = await adapter.predict(client, input);
         return { rawData, rootUrl: client.config?.root };
@@ -1206,7 +1247,12 @@ async function runHuggingFaceFullBodyTryOn(
       );
       const imageRef = extractImageReference(rawData, rootUrl);
       if (!imageRef) {
-        failures.push(`${adapter.spaceId}: respons tidak berisi gambar`);
+        failures.push(
+          formatShortSpaceFailure(
+            adapter.spaceId,
+            "respons kosong tanpa gambar"
+          )
+        );
         continue;
       }
       const imageUrl = await inlineRemoteImage(imageRef, token);
@@ -1219,7 +1265,10 @@ async function runHuggingFaceFullBodyTryOn(
       };
     } catch (error: unknown) {
       failures.push(
-        `${adapter.spaceId}: ${errorMessageOf(error, "antrean GPU sibuk")}`
+        formatShortSpaceFailure(
+          adapter.spaceId,
+          errorMessageOf(error, "antrean GPU sibuk")
+        )
       );
     } finally {
       try {
@@ -1230,7 +1279,7 @@ async function runHuggingFaceFullBodyTryOn(
     }
   }
 
-  return { ok: false, reason: failures.join(" | ") };
+  return { ok: false, reason: failures.join(" | "), failures };
 }
 
 // ---------------------------------------------------------------------------
@@ -1327,7 +1376,7 @@ export async function POST(request: Request) {
     body.garmentDescription
   );
 
-  // Full-Outfit Studio Collage: Upper half = Outer/Top, Lower half = Pants/Bottom
+  // Layered Outfit Studio Garment Image (Outer + Top + Pants)
   const clientGarmentImage = parseImagePayload(
     body.garmentImageBase64,
     body.garmentMimeType
@@ -1335,7 +1384,9 @@ export async function POST(request: Request) {
   const clientGarmentUsable =
     clientGarmentImage !== null &&
     clientGarmentImage.base64.length <= 6_000_000 &&
-    body.garmentIsFullOutfitCollage === true;
+    (body.garmentIsMultiLayer === true ||
+      body.garmentIsFullOutfitCollage === true ||
+      Boolean(body.garmentImageBase64));
 
   const garmentBlob: Blob =
     clientGarmentUsable && clientGarmentImage
@@ -1371,26 +1422,30 @@ export async function POST(request: Request) {
     person: personBlob,
     garment: garmentBlob,
     garmentDescription,
-  }).catch(
-    (err: unknown): HfTryOnOutcome => ({
+  }).catch((err: unknown): HfTryOnOutcome => {
+    const fallbackReason = errorMessageOf(
+      err,
+      "Space VTON tidak dapat dihubungi"
+    );
+    return {
       ok: false,
-      reason: errorMessageOf(err, "Space VTON tidak dapat dihubungi"),
-    })
-  );
+      reason: fallbackReason,
+      failures: [fallbackReason],
+    };
+  });
 
   const [geminiOutcome, hfOutcome] = await Promise.all([
     geminiPromise,
     hfPromise,
   ]);
 
-  // Never fall back to boxy vector shapes on the user's photo: if all GPU spaces are busy/failed,
-  // return a clean 503 Indonesian status so the UI shows an error banner with "🔄 Coba Render Ulang".
+  // If all Spaces fail, return concise technical reason in parentheses inside Indonesian error message.
   if (!hfOutcome.ok) {
-    console.warn(`[gemini-tryon] Full-Body VTON GPU busy: ${hfOutcome.reason}`);
+    const shortError = summarizeShortVtonError(hfOutcome.failures, hasHfToken);
+    console.warn(`[gemini-tryon] VTON Spaces failed: ${hfOutcome.reason}`);
     return Response.json(
       {
-        error:
-          "Antrean GPU Full-Body AI (Hugging Face ZeroGPU) sedang sibuk atau melebihi batas waktu. Silakan tunggu beberapa detik lalu klik \"🔄 Coba Render Ulang\".",
+        error: `Antrean GPU AI sedang penuh atau gagal terhubung (${shortError}). Silakan klik Ulangi Render.`,
       },
       { status: 503 }
     );
@@ -1418,9 +1473,9 @@ export async function POST(request: Request) {
     : "";
 
   const tryOnStatusNote =
-    hfOutcome.source === "cat-vton"
-      ? `Transformasi Full-Body (Atasan + Celana) dirender oleh ${hfOutcome.label}.${addonSuffix}`
-      : `CatVTON sedang penuh — transformasi Full-Body berhasil dirender oleh ${hfOutcome.label}.${addonSuffix}`;
+    hfOutcome.source === "idm-vton"
+      ? `Transformasi pakaian berlapis berhasil dirender oleh ${hfOutcome.label}.${addonSuffix}`
+      : `IDM-VTON sedang penuh — transformasi pakaian berhasil dirender oleh ${hfOutcome.label}.${addonSuffix}`;
 
   const result: GeminiTryOnResponsePayload = {
     ...analysis,

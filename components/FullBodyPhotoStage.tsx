@@ -9,7 +9,6 @@ import {
   Eye,
   CheckCircle2,
   RefreshCw,
-  Wand2,
   Loader2,
   AlertTriangle,
   Sun,
@@ -65,7 +64,11 @@ export interface FullBodyPhotoSession {
 
 export type TryOnCompareViewMode = "ai" | "original";
 
-export type TryOnImageSource = "cat-vton" | "kolors-vton" | "oot-diffusion";
+export type TryOnImageSource =
+  | "idm-vton"
+  | "cat-vton"
+  | "kolors-vton"
+  | "oot-diffusion";
 
 export interface GeminiTryOnAuditResult {
   /** Final head-to-toe photorealistic try-on image (VTON + perspective-aligned Shoes & Eyewear). */
@@ -158,69 +161,6 @@ function buildFallbackProportionalLandmarks(): RawPoseLandmark[] {
   pts[31] = { x: 0.405, y: 0.94, visibility: 0.9 };
   pts[32] = { x: 0.595, y: 0.94, visibility: 0.9 };
   return pts;
-}
-
-function createDemoFullBodyDataUrl(): string {
-  const canvas = document.createElement("canvas");
-  canvas.width = 540;
-  canvas.height = 840;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return "";
-
-  const grad = ctx.createLinearGradient(0, 0, 0, 840);
-  grad.addColorStop(0, "#F1F5F9");
-  grad.addColorStop(0.75, "#E2E8F0");
-  grad.addColorStop(1, "#CBD5E1");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 540, 840);
-
-  ctx.fillStyle = "rgba(15, 23, 42, 0.10)";
-  ctx.beginPath();
-  ctx.ellipse(270, 792, 115, 20, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  const skin = "#DFC8B4";
-  const hair = "#1E293B";
-  ctx.fillStyle = skin;
-
-  ctx.fillRect(252, 148, 36, 48);
-  ctx.beginPath();
-  ctx.ellipse(270, 118, 36, 44, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = hair;
-  ctx.beginPath();
-  ctx.arc(270, 104, 37, Math.PI, 0, false);
-  ctx.fill();
-
-  ctx.strokeStyle = skin;
-  ctx.lineWidth = 30;
-  ctx.lineCap = "round";
-  ctx.beginPath();
-  ctx.moveTo(210, 206);
-  ctx.lineTo(186, 328);
-  ctx.lineTo(178, 438);
-  ctx.moveTo(330, 206);
-  ctx.lineTo(354, 328);
-  ctx.lineTo(362, 438);
-  ctx.stroke();
-
-  ctx.fillStyle = "#CBD5E1";
-  ctx.beginPath();
-  ctx.roundRect(204, 192, 132, 240, 24);
-  ctx.fill();
-
-  ctx.strokeStyle = "#475569";
-  ctx.lineWidth = 36;
-  ctx.beginPath();
-  ctx.moveTo(234, 428);
-  ctx.lineTo(230, 596);
-  ctx.lineTo(230, 748);
-  ctx.moveTo(306, 428);
-  ctx.lineTo(310, 596);
-  ctx.lineTo(310, 748);
-  ctx.stroke();
-
-  return canvas.toDataURL("image/png");
 }
 
 /**
@@ -480,7 +420,45 @@ export default function FullBodyPhotoStage({
     () => buildTwoCuratedLooks(items, cuacaAktif),
     [items, cuacaAktif]
   );
-  const twoCuratedLooks = curatedLooks ?? computedLooks;
+  const looks = curatedLooks ?? computedLooks;
+  const displayedLooks = looks.slice(0, 2);
+
+  const hasRealPhoto = Boolean(
+    photoSession &&
+      !photoSession.isDemoSilhouette &&
+      photoSession.preprocessed?.imageBase64
+  );
+
+  const displayedCompletedCount = photoSession
+    ? displayedLooks.filter((look) =>
+        Boolean(
+          geminiTryOnCache[
+            buildTryOnCacheKey(photoSession.preprocessed.photoKey, look.id)
+          ]
+        )
+      ).length
+    : 0;
+
+  const isAnyDisplayedLookBusy = photoSession
+    ? displayedLooks.some((look) => {
+        const ck = buildTryOnCacheKey(
+          photoSession.preprocessed.photoKey,
+          look.id
+        );
+        return Boolean(loadingTryOnMap[ck]) || (queuedTryOnMap?.[ck] ?? 0) > 0;
+      })
+    : false;
+
+  const isBatchRunning =
+    Boolean(batchProgress?.isRunning) || isAnyDisplayedLookBusy;
+
+  const handleBatchGenerateTwoLooks = () => {
+    if (!hasRealPhoto || isAnalyzing || isBatchRunning) return;
+    void onGenerateAllLooks;
+    for (const look of displayedLooks) {
+      onRenderGeminiLook(look);
+    }
+  };
 
   // Render optional pose-landmark skeleton preview (clean skeleton dots only — NEVER boxy vector clothes)
   useEffect(() => {
@@ -606,13 +584,6 @@ export default function FullBodyPhotoStage({
     e.target.value = "";
   };
 
-  const handleUseDemoSilhouette = () => {
-    const demoUrl = createDemoFullBodyDataUrl();
-    if (demoUrl) {
-      void runPreprocessAndPoseDetection(demoUrl, true);
-    }
-  };
-
   const handleDownloadImage = (
     look: CuratedLookVariation,
     activeUrl: string | undefined
@@ -645,109 +616,101 @@ export default function FullBodyPhotoStage({
 
       {/* Upload / Header Action Card */}
       <div className="rounded-2xl bg-white border border-[#E2E8F0] p-4 sm:p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-2 w-full">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#0F5132]/10 text-[#0F5132] text-[11px] font-bold">
-                <Sparkles className="w-3 h-3 text-[#10B981]" />
-                Full-Body AI Try-On • 2 Look Terbaik (Atasan + Celana + Sepatu &amp; Kacamata)
+              <span className="rounded-full px-3 py-1 inline-block w-fit bg-[#0F5132]/10 text-[#0F5132] text-[11px] font-bold">
+                ✨ Full-Body AI Try-On • 2 Look Utama
               </span>
 
-              {photoSession?.preprocessed.wasEnhanced && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-semibold">
+              {hasRealPhoto && photoSession?.preprocessed.wasEnhanced && (
+                <span className="rounded-full px-3 py-1 inline-block w-fit bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-semibold">
                   ✨ Pencahayaan &amp; ketajaman foto dioptimalkan otomatis
                 </span>
               )}
             </div>
-            <h3 className="text-sm sm:text-base font-bold text-[#0F172A]">
+
+            <h3 className="text-sm sm:text-base font-bold text-[#0F172A] w-full">
               Transformasi Pakaian Ujung Kepala hingga Kaki untuk 2 Look Utama
             </h3>
-            <p className="text-xs text-slate-500">
-              Menggunakan CatVTON Full-Body AI untuk mengganti atasan/outer sekaligus celana secara fotorealistis, lengkap dengan penyelarasan sepatu &amp; kacamata.
+            <p className="text-xs text-slate-500 leading-relaxed w-full">
+              Menggunakan AI Virtual Try-On (IDM-VTON) berlapis untuk mengganti outer, atasan, dan celana secara fotorealistis, lengkap dengan penyelarasan sepatu &amp; kacamata.
             </p>
           </div>
 
-          <div className="flex flex-col items-start sm:items-end gap-2 shrink-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={isAnalyzing}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 ${
-                  photoSession
-                    ? "bg-[#F8FAFC] hover:bg-slate-100 border border-[#E2E8F0] text-[#0F172A]"
-                    : "bg-[#0F5132] hover:bg-[#0c4128] text-white shadow-xs"
+          {/* Action Buttons Row */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isAnalyzing}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50 ${
+                hasRealPhoto
+                  ? "bg-[#F8FAFC] hover:bg-slate-100 border border-[#E2E8F0] text-[#0F172A]"
+                  : "bg-[#0F5132] hover:bg-[#0c4128] text-white shadow-xs"
+              }`}
+            >
+              <ImageUp
+                className={`w-4 h-4 shrink-0 ${
+                  hasRealPhoto ? "text-[#0F5132]" : "text-[#10B981]"
                 }`}
-              >
-                <ImageUp
-                  className={`w-4 h-4 ${
-                    photoSession ? "text-[#0F5132]" : "text-[#10B981]"
-                  }`}
-                />
-                <span>
-                  {photoSession
-                    ? "Ganti Foto Full-Body"
-                    : "Unggah Foto Full-Body"}
-                </span>
-              </button>
+              />
+              <span>Unggah Foto Full-Body</span>
+            </button>
 
-              {onGenerateAllLooks && (
-                <button
-                  type="button"
-                  onClick={onGenerateAllLooks}
-                  disabled={
-                    !photoSession ||
-                    isAnalyzing ||
-                    Boolean(batchProgress?.isRunning)
-                  }
-                  title={
-                    !photoSession
-                      ? "Unggah foto full-body terlebih dahulu untuk merender 2 Look Utama"
-                      : "Render berurutan 2 Look Utama secara otomatis (ramah kuota ZeroGPU)"
-                  }
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#0F5132] to-[#059669] hover:from-[#0c4128] hover:to-[#0F5132] disabled:opacity-55 disabled:cursor-not-allowed text-white text-xs font-bold shadow-xs transition-all cursor-pointer"
-                >
-                  {batchProgress?.isRunning ? (
-                    <>
-                      <Loader2 className="w-4 h-4 text-[#A7F3D0] animate-spin shrink-0" />
-                      <span>
-                        Merender AI: {batchProgress.completed}/
-                        {batchProgress.total} Look Selesai...
-                      </span>
-                    </>
-                  ) : (
-                    <span>✨ Generate 2 Look Utama (Full-Body AI)</span>
-                  )}
-                </button>
+            <button
+              type="button"
+              onClick={handleBatchGenerateTwoLooks}
+              disabled={
+                !hasRealPhoto ||
+                isAnalyzing ||
+                isBatchRunning ||
+                displayedLooks.length === 0
+              }
+              title={
+                !hasRealPhoto
+                  ? "Silakan unggah foto full-body asli terlebih dahulu"
+                  : "Render berurutan 2 Look Utama secara otomatis (ramah kuota ZeroGPU)"
+              }
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#0F5132] to-[#059669] hover:from-[#0c4128] hover:to-[#0F5132] disabled:opacity-55 disabled:cursor-not-allowed text-white text-xs font-bold whitespace-nowrap shadow-xs transition-all cursor-pointer"
+            >
+              {isBatchRunning ? (
+                <>
+                  <Loader2 className="w-4 h-4 text-[#A7F3D0] animate-spin shrink-0" />
+                  <span>
+                    Merender AI: {displayedCompletedCount}/
+                    {displayedLooks.length} Look...
+                  </span>
+                </>
+              ) : (
+                <span>✨ Generate 2 Look Utama</span>
               )}
-
-              {!photoSession && (
-                <button
-                  type="button"
-                  onClick={handleUseDemoSilhouette}
-                  disabled={isAnalyzing}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] hover:bg-slate-100 border border-[#E2E8F0] text-xs font-semibold text-[#0F172A] transition-colors cursor-pointer"
-                >
-                  <Wand2 className="w-3.5 h-3.5 text-[#0F5132]" />
-                  <span>Coba Siluet Demo</span>
-                </button>
-              )}
-            </div>
+            </button>
 
             {onAutoRenderOnUploadChange && (
-              <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-slate-600 hover:text-[#0F172A] select-none cursor-pointer">
+              <label className="inline-flex items-center gap-2 px-2.5 py-2 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] font-semibold text-slate-600 hover:text-[#0F172A] select-none cursor-pointer">
                 <input
                   type="checkbox"
                   checked={Boolean(autoRenderOnUpload)}
                   onChange={(e) =>
                     onAutoRenderOnUploadChange(e.target.checked)
                   }
-                  className="w-3.5 h-3.5 rounded border-slate-300 accent-[#0F5132] cursor-pointer"
+                  className="w-3.5 h-3.5 rounded border-slate-300 accent-[#0F5132] cursor-pointer shrink-0"
                 />
                 <span>Otomatis render 2 Look saat foto diunggah</span>
               </label>
             )}
           </div>
+
+          {!hasRealPhoto && (
+            <div
+              role="status"
+              className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 flex items-center gap-2 text-xs font-semibold text-amber-900"
+            >
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>Silakan unggah foto full-body asli terlebih dahulu</span>
+            </div>
+          )}
         </div>
 
         {/* Body Profile Sizing Bar */}
@@ -825,83 +788,97 @@ export default function FullBodyPhotoStage({
         </div>
       )}
 
-      {/* Initial Empty Prompt Before Photo Upload */}
-      {!isAnalyzing && !photoSession && (
+      {/* Initial Upload Dropzone When Real Photo Is Not Uploaded Yet */}
+      {!isAnalyzing && !hasRealPhoto && (
         <div
           onClick={() => fileInputRef.current?.click()}
-          className="rounded-3xl border-2 border-dashed border-[#0F5132]/30 bg-white hover:bg-[#0F5132]/[0.02] p-10 text-center space-y-3 cursor-pointer transition-colors"
+          className="rounded-3xl border-2 border-dashed border-[#0F5132]/30 bg-white hover:bg-[#0F5132]/[0.02] p-8 text-center space-y-2.5 cursor-pointer transition-colors"
         >
-          <div className="w-14 h-14 rounded-2xl bg-[#0F5132]/10 text-[#0F5132] flex items-center justify-center mx-auto">
-            <ImageUp className="w-7 h-7" />
+          <div className="w-12 h-12 rounded-2xl bg-[#0F5132]/10 text-[#0F5132] flex items-center justify-center mx-auto">
+            <ImageUp className="w-6 h-6" />
           </div>
           <div className="space-y-1 max-w-md mx-auto">
             <p className="text-sm sm:text-base font-bold text-[#0F172A]">
               Ketuk di sini untuk memilih foto berdiri seluruh badan (Full-Body)
             </p>
             <p className="text-xs text-slate-500 leading-relaxed">
-              Unggah foto dari ujung kepala hingga kaki untuk melihat transformasi fotorealistis AI pada 2 Look Utama lengkap dengan atasan, celana, sepatu, dan kacamata.
+              Unggah foto asli dari ujung kepala hingga kaki untuk mengaktifkan render fotorealistis AI pada 2 Look Utama di bawah ini.
             </p>
           </div>
         </div>
       )}
 
       {/* 2 HIGH-IMPACT CURATED OUTFIT LOOKS GALLERY */}
-      {!isAnalyzing && photoSession && (
+      {!isAnalyzing && displayedLooks.length > 0 && (
         <div className="space-y-4">
-          {/* Pose Status Row */}
-          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-            <p className="text-xs font-semibold text-[#0F5132] flex items-center gap-1.5">
-              <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0" />
-              <span>{photoSession.poseNote}</span>
-            </p>
-
-            <button
-              type="button"
-              onClick={() => setShowLandmarks((prev) => !prev)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${
-                showLandmarks
-                  ? "bg-[#ECFDF5] border-[#10B981] text-[#0F5132]"
-                  : "bg-white border-[#E2E8F0] text-slate-700"
-              }`}
-            >
-              <Eye className="w-3.5 h-3.5" />
-              <span>
-                {showLandmarks ? "Sembunyikan Titik Pose" : "Cek Titik Pose AI"}
-              </span>
-            </button>
-          </div>
-
-          {!photoSession.poseValidation.isValid && (
-            <div
-              role="status"
-              className="rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3 flex items-start gap-2.5 text-xs text-amber-900"
-            >
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <div className="space-y-0.5">
-                <p className="font-bold">
-                  Catatan Deteksi Pose (MediaPipe)
+          {/* Pose Status Row (shown once a real photo is uploaded) */}
+          {hasRealPhoto && photoSession && (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                <p className="text-xs font-semibold text-[#0F5132] flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0" />
+                  <span>{photoSession.poseNote}</span>
                 </p>
-                <p className="leading-relaxed">
-                  {photoSession.isDemoSilhouette
-                    ? "Anda sedang menggunakan Siluet Studio Demo. Klik \"✨ Generate 2 Look Utama (Full-Body AI)\" atau unggah foto berdiri asli untuk hasil fotorealistis terbaik."
-                    : "Sebagian titik sendi kurang terlihat jelas. Pastikan foto menampilkan seluruh badan dari kepala hingga kaki untuk akurasi sepatu & celana yang maksimal."}
-                </p>
+
+                <button
+                  type="button"
+                  onClick={() => setShowLandmarks((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${
+                    showLandmarks
+                      ? "bg-[#ECFDF5] border-[#10B981] text-[#0F5132]"
+                      : "bg-white border-[#E2E8F0] text-slate-700"
+                  }`}
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>
+                    {showLandmarks
+                      ? "Sembunyikan Titik Pose"
+                      : "Cek Titik Pose AI"}
+                  </span>
+                </button>
               </div>
-            </div>
+
+              {!photoSession.poseValidation.isValid && (
+                <div
+                  role="status"
+                  className="rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3 flex items-start gap-2.5 text-xs text-amber-900"
+                >
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <p className="font-bold">
+                      Catatan Deteksi Pose (MediaPipe)
+                    </p>
+                    <p className="leading-relaxed">
+                      Sebagian titik sendi kurang terlihat jelas. Pastikan foto menampilkan seluruh badan dari kepala hingga kaki untuk akurasi sepatu &amp; celana yang maksimal.
+                    </p>
+                  </div>
+                </div>
+              )}
+            </>
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch">
-            {twoCuratedLooks.map((look) => {
-              const cacheKey = buildTryOnCacheKey(
-                photoSession.preprocessed.photoKey,
-                look.id
-              );
-              const cachedAiResult = geminiTryOnCache[cacheKey];
+            {displayedLooks.map((look) => {
+              const cacheKey =
+                hasRealPhoto && photoSession
+                  ? buildTryOnCacheKey(
+                      photoSession.preprocessed.photoKey,
+                      look.id
+                    )
+                  : `preview-${look.id}`;
+              const cachedAiResult = hasRealPhoto
+                ? geminiTryOnCache[cacheKey]
+                : undefined;
               const cachedAiImageUrl = cachedAiResult?.compositeImageUrl;
-              const isGenerating = Boolean(loadingTryOnMap[cacheKey]);
-              const queuePosition = queuedTryOnMap?.[cacheKey] ?? 0;
+              const isGenerating =
+                hasRealPhoto && Boolean(loadingTryOnMap[cacheKey]);
+              const queuePosition = hasRealPhoto
+                ? (queuedTryOnMap?.[cacheKey] ?? 0)
+                : 0;
               const isQueued = !isGenerating && queuePosition > 0;
-              const cardError = tryOnErrorMap[cacheKey];
+              const cardError = hasRealPhoto
+                ? tryOnErrorMap[cacheKey]
+                : undefined;
               const collageThumbUrl = outfitCollagePreviews?.[look.id];
 
               const activeCompareMode: TryOnCompareViewMode = cachedAiImageUrl
@@ -910,17 +887,19 @@ export default function FullBodyPhotoStage({
               const isShowingAi =
                 Boolean(cachedAiImageUrl) && activeCompareMode === "ai";
 
-              // Never paste boxy 2D/3D vector clothes onto the user's photo:
-              // show either the true photorealistic VTON photo or the clean original photo (with optional pose dots).
+              // Show either the photorealistic VTON photo or the clean uploaded photo (with optional pose dots).
               const cleanOriginalOrSkeleton =
-                showLandmarks && poseSkeletonUrl
-                  ? poseSkeletonUrl
-                  : photoSession.preprocessed.dataUrl;
+                hasRealPhoto && photoSession
+                  ? showLandmarks && poseSkeletonUrl
+                    ? poseSkeletonUrl
+                    : photoSession.preprocessed.dataUrl
+                  : "";
               const displayedImageSrc = isShowingAi
                 ? cachedAiImageUrl
                 : cleanOriginalOrSkeleton;
 
               const canOpenBeforeAfter =
+                hasRealPhoto &&
                 isShowingAi &&
                 Boolean(cachedAiImageUrl) &&
                 !isGenerating &&
@@ -1053,13 +1032,25 @@ export default function FullBodyPhotoStage({
                         }`}
                       />
                     ) : (
-                      <span className="text-xs text-slate-400">
-                        Menyiapkan foto...
-                      </span>
+                      <div
+                        onClick={() => fileInputRef.current?.click()}
+                        className="w-full h-full flex flex-col items-center justify-center p-6 text-center gap-2.5 cursor-pointer hover:bg-slate-200/50 transition-colors"
+                      >
+                        <div className="w-11 h-11 rounded-2xl bg-white border border-[#E2E8F0] text-[#0F5132] flex items-center justify-center shadow-2xs">
+                          <ImageUp className="w-5 h-5" />
+                        </div>
+                        <p className="text-xs font-bold text-[#0F172A]">
+                          Silakan unggah foto full-body asli terlebih dahulu
+                        </p>
+                        <p className="text-[11px] text-slate-500 max-w-[14rem] leading-relaxed">
+                          Ketuk untuk memilih foto berdiri agar Look #{look.peringkat} siap dirender AI.
+                        </p>
+                      </div>
                     )}
 
                     {/* Clean Studio Outfit Flat-Lay Preview Inset before AI is rendered */}
-                    {!cachedAiResult &&
+                    {hasRealPhoto &&
+                      !cachedAiResult &&
                       !isGenerating &&
                       !isQueued &&
                       collageThumbUrl && (
@@ -1077,7 +1068,8 @@ export default function FullBodyPhotoStage({
                       )}
 
                     {/* Status Pill before AI Render */}
-                    {!cachedAiResult &&
+                    {hasRealPhoto &&
+                      !cachedAiResult &&
                       !isGenerating &&
                       !isQueued &&
                       !cardError && (
@@ -1126,10 +1118,10 @@ export default function FullBodyPhotoStage({
                       <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-[2px] flex flex-col items-center justify-center p-4 text-center gap-2.5 text-white">
                         <Loader2 className="w-7 h-7 text-[#10B981] animate-spin" />
                         <p className="text-xs font-bold">
-                          Merender Full-Body AI (CatVTON + Gemini Stylist)...
+                          Merender Foto AI (IDM-VTON + Gemini Stylist)...
                         </p>
                         <p className="text-[11px] text-slate-200 leading-snug max-w-[16rem]">
-                          Mengganti atasan &amp; celana ukuran {recommendedSize} serta menyelaraskan sepatu &amp; kacamata...
+                          Mengganti pakaian berlapis ukuran {recommendedSize} serta menyelaraskan sepatu &amp; kacamata...
                         </p>
                       </div>
                     )}
@@ -1182,32 +1174,23 @@ export default function FullBodyPhotoStage({
                         ))}
                       </div>
 
-                      {/* Clean Error Banner with "🔄 Coba Render Ulang" (NO fake cardboard vector fallback!) */}
+                      {/* Clean Error Banner when GPU is busy or unreachable */}
                       {cardError && !isGenerating && !isQueued && (
                         <div
                           role="alert"
-                          className="rounded-xl bg-rose-50 border border-rose-200 p-3 space-y-2.5 text-rose-900"
+                          className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-rose-900"
                         >
                           <div className="flex items-start gap-2">
                             <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                             <div className="min-w-0 flex-1 space-y-0.5">
                               <p className="text-xs font-bold text-rose-950">
-                                Antrean GPU Full-Body AI Sedang Sibuk / Kendala Render
+                                Kendala Render AI Virtual Try-On
                               </p>
                               <p className="text-[11px] text-rose-800 leading-relaxed break-words">
                                 {cardError}
                               </p>
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onRenderGeminiLook(look, { forceRetry: true })
-                            }
-                            className="w-full py-2 px-3 rounded-xl bg-white hover:bg-rose-100/60 border border-rose-300 text-rose-950 text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
-                          >
-                            <span>🔄 Coba Render Ulang</span>
-                          </button>
                         </div>
                       )}
 
@@ -1239,19 +1222,36 @@ export default function FullBodyPhotoStage({
                       )}
                     </div>
 
-                    <div className="mt-auto space-y-2">
+                    <div className="mt-auto flex flex-col gap-2 w-full">
+                      {!hasRealPhoto && (
+                        <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 text-center">
+                          Silakan unggah foto full-body asli terlebih dahulu
+                        </p>
+                      )}
+
                       {!cachedAiResult ? (
-                        !cardError && (
+                        cardError ? (
                           <button
                             type="button"
-                            disabled={isGenerating || isQueued}
+                            disabled={!hasRealPhoto || isGenerating || isQueued}
+                            onClick={() =>
+                              onRenderGeminiLook(look, { forceRetry: true })
+                            }
+                            className="w-full py-2.5 px-3 rounded-xl bg-white hover:bg-rose-50 disabled:opacity-55 disabled:cursor-not-allowed border border-rose-300 text-rose-950 text-xs font-bold whitespace-nowrap transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
+                          >
+                            <span>🔄 Ulangi Render</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={!hasRealPhoto || isGenerating || isQueued}
                             onClick={() => onRenderGeminiLook(look)}
-                            className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#0F5132] to-[#116943] hover:from-[#0c4128] hover:to-[#0F5132] disabled:opacity-60 disabled:cursor-not-allowed text-white text-xs font-bold shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                            className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#0F5132] to-[#116943] hover:from-[#0c4128] hover:to-[#0F5132] disabled:opacity-55 disabled:cursor-not-allowed text-white text-xs font-bold whitespace-nowrap shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                           >
                             {isGenerating ? (
                               <>
                                 <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                                <span>Merender Full-Body AI...</span>
+                                <span>Merender Foto AI...</span>
                               </>
                             ) : isQueued ? (
                               <>
@@ -1259,19 +1259,20 @@ export default function FullBodyPhotoStage({
                                 <span>Dalam Antrean AI (#{queuePosition})...</span>
                               </>
                             ) : (
-                              <span>✨ Render Full-Body AI (Look #{look.peringkat})</span>
+                              <span>✨ Render Foto AI</span>
                             )}
                           </button>
                         )
                       ) : (
-                        <div className="flex items-center gap-2">
+                        <>
                           <button
                             type="button"
-                            disabled={isGenerating || isQueued}
+                            disabled={!hasRealPhoto || isGenerating || isQueued}
                             onClick={() =>
-                              handleDownloadImage(look, cachedAiImageUrl)
+                              onRenderGeminiLook(look, { forceRetry: true })
                             }
-                            className="flex-1 py-2 px-3 rounded-xl bg-[#ECFDF5] hover:bg-[#10B981]/20 disabled:opacity-60 border border-[#10B981]/40 text-[#0F5132] text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                            title="Render ulang Look ini di GPU AI"
+                            className="w-full py-2 px-3 rounded-xl bg-[#F8FAFC] hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed border border-[#E2E8F0] text-slate-700 text-xs font-bold whitespace-nowrap transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                           >
                             {isGenerating ? (
                               <>
@@ -1279,10 +1280,7 @@ export default function FullBodyPhotoStage({
                                 <span>Merender Ulang AI...</span>
                               </>
                             ) : (
-                              <>
-                                <Download className="w-3.5 h-3.5 shrink-0" />
-                                <span className="truncate">Unduh Hasil AI</span>
-                              </>
+                              <span>🔄 Ulangi Render</span>
                             )}
                           </button>
 
@@ -1290,14 +1288,14 @@ export default function FullBodyPhotoStage({
                             type="button"
                             disabled={isGenerating || isQueued}
                             onClick={() =>
-                              onRenderGeminiLook(look, { forceRetry: true })
+                              handleDownloadImage(look, cachedAiImageUrl)
                             }
-                            title="Render ulang Look ini di GPU Full-Body AI"
-                            className="shrink-0 py-2 px-2.5 rounded-xl bg-[#F8FAFC] hover:bg-slate-100 disabled:opacity-50 border border-[#E2E8F0] text-slate-700 text-xs font-bold transition-colors cursor-pointer"
+                            className="w-full py-2 px-3 rounded-xl bg-[#ECFDF5] hover:bg-[#10B981]/20 disabled:opacity-60 border border-[#10B981]/40 text-[#0F5132] text-xs font-bold whitespace-nowrap transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                           >
-                            🔄 Coba Render Ulang
+                            <Download className="w-3.5 h-3.5 shrink-0" />
+                            <span>Unduh Hasil AI</span>
                           </button>
-                        </div>
+                        </>
                       )}
 
                       <button
@@ -1311,7 +1309,7 @@ export default function FullBodyPhotoStage({
                             Aksesoris: look.aksesoris?.id ?? null,
                           })
                         }
-                        className="w-full py-2 px-3 rounded-xl bg-[#F8FAFC] hover:bg-slate-100 border border-[#E2E8F0] text-[#0F172A] text-xs font-bold transition-colors cursor-pointer"
+                        className="w-full py-2 px-3 rounded-xl bg-[#F8FAFC] hover:bg-slate-100 border border-[#E2E8F0] text-[#0F172A] text-xs font-bold whitespace-nowrap transition-colors cursor-pointer"
                       >
                         Pakai Look Ini di Studio
                       </button>
