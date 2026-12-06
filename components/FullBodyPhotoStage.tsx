@@ -13,6 +13,7 @@ import {
   Loader2,
   AlertTriangle,
   Layers,
+  Sun,
 } from "lucide-react";
 import {
   type GarmentCategory,
@@ -72,6 +73,14 @@ export interface FullBodyPhotoSession {
 
 export type TryOnCompareViewMode = "ai" | "vector";
 
+export interface GeminiTryOnAuditResult {
+  compositeImageUrl: string;
+  fitScore: number;
+  lightingFilter: string;
+  fabricDrapeNote: string;
+  stylingVerdict: string;
+}
+
 export interface FullBodyPhotoStageProps {
   items: GarmentItem[];
   cuacaAktif: WeatherCondition;
@@ -82,7 +91,7 @@ export interface FullBodyPhotoStageProps {
   onApplyLook: (slots: Partial<Record<GarmentCategory, string | null>>) => void;
   photoSession: FullBodyPhotoSession | null;
   onPhotoSessionChange: (session: FullBodyPhotoSession) => void;
-  geminiTryOnCache: Record<string, string>;
+  geminiTryOnCache: Record<string, GeminiTryOnAuditResult>;
   cardCompareModes: Record<string, TryOnCompareViewMode>;
   onChangeCardCompareMode: (
     cacheKey: string,
@@ -91,6 +100,7 @@ export interface FullBodyPhotoStageProps {
   loadingTryOnMap: Record<string, boolean>;
   tryOnErrorMap: Record<string, string>;
   onRenderGeminiLook: (look: CuratedLookVariation) => void;
+  onVectorPreviewsChange?: (previews: Record<string, string>) => void;
 }
 
 const WASM_CDN_PRIMARY =
@@ -394,6 +404,7 @@ export default function FullBodyPhotoStage({
   loadingTryOnMap,
   tryOnErrorMap,
   onRenderGeminiLook,
+  onVectorPreviewsChange,
 }: FullBodyPhotoStageProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -544,13 +555,14 @@ export default function FullBodyPhotoStage({
         );
       }
       setRenderedCards(nextMap);
+      onVectorPreviewsChange?.(nextMap);
     };
     img.src = photoSession.preprocessed.dataUrl;
 
     return () => {
       cancelled = true;
     };
-  }, [photoSession, fiveCuratedLooks, tbCm, bbKg, showLandmarks]);
+  }, [photoSession, fiveCuratedLooks, tbCm, bbKg, showLandmarks, onVectorPreviewsChange]);
 
   const runPreprocessAndPoseDetection = async (
     source: File | string,
@@ -630,8 +642,8 @@ export default function FullBodyPhotoStage({
       const poseNote = hasAccuratePose
         ? "MediaPipe PoseLandmarker mendeteksi titik sendi tubuh secara akurat — 5 pilihan look siap dibandingkan!"
         : isDemoSilhouette
-          ? "Siluet studio full-body dimuat — menampilkan 5 variasi outfit vektor. Unggah foto manusia asli untuk memakai Render Foto Realistis (Gemini AI)."
-          : "Pose tubuh manusia belum terdeteksi secara utuh oleh MediaPipe. Pratinjau Overlay Vektor memakai jangkar tengah otomatis.";
+          ? "Siluet studio full-body dimuat — menampilkan 5 variasi outfit siap diuji dengan Overlay Vektor maupun Gemini AI."
+          : "Titik pose memakai penyelarasan proporsional otomatis. Unggah foto berdiri menghadap depan untuk presisi sendi paling optimal.";
 
       onPhotoSessionChange({
         preprocessed,
@@ -858,21 +870,21 @@ export default function FullBodyPhotoStage({
             </button>
           </div>
 
-          {/* Friendly Indonesian Warning if No Real Person Pose Detected */}
+          {/* Friendly Indonesian Info if Fallback Landmarks Active */}
           {!photoSession.poseValidation.isValid && (
             <div
-              role="alert"
+              role="status"
               className="rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3 flex items-start gap-2.5 text-xs text-amber-900"
             >
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <div className="space-y-0.5">
                 <p className="font-bold">
-                  Peringatan Deteksi Pose Manusia (MediaPipe)
+                  Catatan Penyelarasan Pose (MediaPipe)
                 </p>
                 <p className="leading-relaxed">
                   {photoSession.isDemoSilhouette
-                    ? "Anda sedang melihat Siluet Studio Demo. Untuk menggunakan tombol \"✨ Render Foto Realistis (Gemini AI)\", silakan unggah foto seseorang berdiri menghadap depan agar MediaPipe mendeteksi titik pose manusia."
-                    : photoSession.poseValidation.warningMessage}
+                    ? "Anda sedang menggunakan Siluet Studio Demo dengan titik sendi proporsional. Anda tetap dapat mencoba tombol \"✨ Render Foto Realistis (Gemini AI)\" atau mengunggah foto berdiri asli."
+                    : "Sebagian titik sendi kurang terlihat jelas sehingga sistem menyelaraskan pakaian menggunakan proporsi tubuh otomatis. Gunakan foto seluruh badan menghadap depan untuk akurasi maksimal."}
                 </p>
               </div>
             </div>
@@ -884,7 +896,8 @@ export default function FullBodyPhotoStage({
                 photoSession.preprocessed.photoKey,
                 look.id
               );
-              const cachedAiImageUrl = geminiTryOnCache[cacheKey];
+              const cachedAiResult = geminiTryOnCache[cacheKey];
+              const cachedAiImageUrl = cachedAiResult?.compositeImageUrl;
               const isGenerating = Boolean(loadingTryOnMap[cacheKey]);
               const cardError = tryOnErrorMap[cacheKey];
               const vectorPreviewSrc = renderedCards[look.id];
@@ -934,10 +947,10 @@ export default function FullBodyPhotoStage({
                         Look #{look.peringkat}
                       </span>
 
-                      {cachedAiImageUrl && (
+                      {cachedAiResult && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#ECFDF5] border border-[#10B981]/30 text-[10px] font-bold text-[#0F5132]">
                           <Sparkles className="w-2.5 h-2.5 text-[#10B981]" />
-                          AI Siap
+                          Fit {cachedAiResult.fitScore}%
                         </span>
                       )}
                     </div>
@@ -947,8 +960,8 @@ export default function FullBodyPhotoStage({
                     </span>
                   </div>
 
-                  {/* Quick Comparison Toggle once AI Image is Generated */}
-                  {cachedAiImageUrl && (
+                  {/* Quick Comparison Toggle once AI Composite is Generated */}
+                  {cachedAiResult && (
                     <div className="px-3 py-2 bg-[#F8FAFC] border-b border-[#E2E8F0] flex items-center justify-between gap-2">
                       <div className="inline-flex flex-1 items-center p-0.5 rounded-xl bg-white border border-[#E2E8F0]">
                         <button
@@ -963,7 +976,7 @@ export default function FullBodyPhotoStage({
                           }`}
                         >
                           <Sparkles className="w-3 h-3" />
-                          <span>Foto Realistis AI</span>
+                          <span>Hasil Gemini AI</span>
                         </button>
                         <button
                           type="button"
@@ -998,16 +1011,26 @@ export default function FullBodyPhotoStage({
                       </span>
                     )}
 
-                    {/* Loading Overlay while Gemini AI Renders */}
+                    {/* Ambient Lighting Tag on AI Composite */}
+                    {isShowingAi && cachedAiResult && !isGenerating && (
+                      <span className="pointer-events-none absolute top-2.5 left-2.5 max-w-[75%] truncate inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-900/75 backdrop-blur-xs text-white text-[10px] font-semibold shadow-2xs">
+                        <Sun className="w-3 h-3 text-[#F59E0B] shrink-0" />
+                        <span className="truncate">
+                          {cachedAiResult.lightingFilter}
+                        </span>
+                      </span>
+                    )}
+
+                    {/* Loading Overlay while Gemini AI Analyzes & Renders */}
                     {isGenerating && (
                       <div className="absolute inset-0 bg-slate-900/55 backdrop-blur-[2px] flex flex-col items-center justify-center p-4 text-center gap-2.5 text-white">
                         <Loader2 className="w-7 h-7 text-[#10B981] animate-spin" />
                         <p className="text-xs font-bold">
-                          Merender Foto Realistis (Gemini AI)...
+                          Menganalisis &amp; Merender Komposit (Gemini AI)...
                         </p>
                         <p className="text-[11px] text-slate-200 leading-snug max-w-[14rem]">
-                          Menyesuaikan lipatan kain &amp; pencahayaan ukuran{" "}
-                          {recommendedSize} tanpa mengubah wajah...
+                          Menyelaraskan perspektif pakaian, bayangan jatuh, &amp; pencahayaan ukuran{" "}
+                          {recommendedSize}...
                         </p>
                       </div>
                     )}
@@ -1021,30 +1044,54 @@ export default function FullBodyPhotoStage({
                       disabled={!displayedImageSrc || isGenerating}
                       title={
                         isShowingAi
-                          ? "Unduh Foto Realistis AI"
+                          ? "Unduh Hasil Gemini AI"
                           : "Unduh gambar Overlay Vektor"
                       }
                       className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/95 hover:bg-white disabled:opacity-50 border border-[#E2E8F0] text-[#0F172A] text-[11px] font-bold shadow-xs cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5 text-[#0F5132]" />
-                      <span>{isShowingAi ? "Unduh Foto AI" : "Unduh"}</span>
+                      <span>{isShowingAi ? "Unduh AI" : "Unduh"}</span>
                     </button>
                   </div>
 
-                  {/* Card Footer Details & Actions */}
+                  {/* Card Footer Details, Audit AI Stylist Badge & Actions */}
                   <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <h4 className="text-xs sm:text-sm font-bold text-[#0F172A] truncate">
-                          {look.judul}
-                        </h4>
-                        <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#F8FAFC] border border-[#E2E8F0] text-slate-600">
-                          Size {recommendedSize}
-                        </span>
+                    <div className="space-y-2.5">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="text-xs sm:text-sm font-bold text-[#0F172A] truncate">
+                            {look.judul}
+                          </h4>
+                          <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#F8FAFC] border border-[#E2E8F0] text-slate-600">
+                            Size {recommendedSize}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 line-clamp-2 leading-snug">
+                          {wornNames.join(" • ")}
+                        </p>
                       </div>
-                      <p className="text-[11px] text-slate-500 line-clamp-2 leading-snug">
-                        {wornNames.join(" • ")}
-                      </p>
+
+                      {/* Sleek Audit AI Stylist Verdict Badge */}
+                      {cachedAiResult && (
+                        <div className="rounded-xl bg-gradient-to-br from-[#ECFDF5] via-[#F8FAFC] to-white border border-[#10B981]/35 p-2.5 space-y-1.5 shadow-2xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#0F5132]">
+                              <Sparkles className="w-3 h-3 text-[#10B981] shrink-0" />
+                              <span>Audit AI Stylist</span>
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-[#0F5132] text-white text-[10px] font-extrabold">
+                              Skor Fit: {cachedAiResult.fitScore}/100
+                            </span>
+                          </div>
+                          <p className="text-[11px] font-medium text-[#0F172A] leading-relaxed">
+                            {cachedAiResult.stylingVerdict}
+                          </p>
+                          <p className="text-[10px] text-slate-600 leading-snug pt-1 border-t border-[#10B981]/15">
+                            <strong className="text-[#0F5132]">Jatuh Kain:</strong>{" "}
+                            {cachedAiResult.fabricDrapeNote}
+                          </p>
+                        </div>
+                      )}
                     </div>
 
                     {cardError && (
@@ -1058,7 +1105,7 @@ export default function FullBodyPhotoStage({
                     )}
 
                     <div className="mt-auto space-y-2">
-                      {!cachedAiImageUrl ? (
+                      {!cachedAiResult ? (
                         <button
                           type="button"
                           disabled={isGenerating}
@@ -1083,7 +1130,7 @@ export default function FullBodyPhotoStage({
                           className="w-full py-2 px-3 rounded-xl bg-[#ECFDF5] hover:bg-[#10B981]/20 border border-[#10B981]/40 text-[#0F5132] text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                         >
                           <Download className="w-3.5 h-3.5" />
-                          <span>Unduh Foto Realistis AI (Tersimpan)</span>
+                          <span>Unduh Hasil Gemini AI (Tersimpan)</span>
                         </button>
                       )}
 

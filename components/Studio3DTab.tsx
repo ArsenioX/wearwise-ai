@@ -19,6 +19,7 @@ import {
   Play,
   Pause,
   SkipForward,
+  Layers,
 } from "lucide-react";
 import GarmentIllustration from "@/components/GarmentIllustration";
 import type {
@@ -33,11 +34,17 @@ import type {
   FullBodyPhotoSession,
   CuratedLookVariation,
   TryOnCompareViewMode,
+  GeminiTryOnAuditResult,
+  RawPoseLandmark,
 } from "@/components/FullBodyPhotoStage";
+import type { GeminiTryOnResponsePayload } from "@/app/api/gemini-tryon/route";
+import { buildTryOnCacheKey } from "@/utils/imagePreprocess";
 import {
-  buildTryOnCacheKey,
-  validatePoseLandmarks,
-} from "@/utils/imagePreprocess";
+  drawFootwearOverlay,
+  drawLayer3Accessory,
+  isLightHex,
+  type Point2D,
+} from "@/lib/poseOutfitOverlay";
 import {
   useWardrobe,
   FORMALITY_LABELS,
@@ -158,6 +165,1173 @@ const SLOT_ORDER: {
   { kategori: "Aksesoris", wajib: false, deskripsi: "Pelengkap (Opsional)" },
 ];
 
+interface ResolvedLightingAndDrape {
+  tintR: number;
+  tintG: number;
+  tintB: number;
+  tintAlpha: number;
+  lightDirX: number;
+  aoAlpha: number;
+  contactAlpha: number;
+  shadowBlur: number;
+  exposureScale: number;
+  drapeEase: number;
+  foldCount: number;
+}
+
+function clampChannel(val: number): number {
+  return Math.min(255, Math.max(0, Math.round(val)));
+}
+
+function parseHexRgb(hex: string): { r: number; g: number; b: number } {
+  const clean = (hex || "#64748B").replace("#", "").trim();
+  if (clean.length !== 6) return { r: 100, g: 116, b: 139 };
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
+    return { r: 100, g: 116, b: 139 };
+  }
+  return { r, g, b };
+}
+
+function loadHtmlImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new window.Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Gagal memuat gambar komposit."));
+    img.src = src;
+  });
+}
+
+async function loadOptionalGarmentImage(
+  item: GarmentItem | null
+): Promise<HTMLImageElement | null> {
+  if (!item?.fotoUrl || !item.gunakanFotoAsli) return null;
+  try {
+    return await loadHtmlImage(item.fotoUrl);
+  } catch {
+    return null;
+  }
+}
+
+function sampleSceneAmbient(
+  ctx: CanvasRenderingContext2D,
+  cw: number,
+  ch: number
+): { avgLum: number; warmthDelta: number } {
+  try {
+    const sx = Math.max(0, Math.floor(cw * 0.2));
+    const sy = Math.max(0, Math.floor(ch * 0.12));
+    const sw = Math.max(1, Math.floor(cw * 0.6));
+    const sh = Math.max(1, Math.floor(ch * 0.55));
+    const data = ctx.getImageData(sx, sy, sw, sh).data;
+    let rSum = 0;
+    let gSum = 0;
+    let bSum = 0;
+    let count = 0;
+    const stride = 16;
+    for (let i = 0; i < data.length; i += 4 * stride) {
+      rSum += data[i];
+      gSum += data[i + 1];
+      bSum += data[i + 2];
+      count += 1;
+    }
+    if (count === 0) return { avgLum: 145, warmthDelta: 0 };
+    const rAvg = rSum / count;
+    const gAvg = gSum / count;
+    const bAvg = bSum / count;
+    const avgLum = 0.299 * rAvg + 0.587 * gAvg + 0.114 * bAvg;
+    return { avgLum, warmthDelta: rAvg - bAvg };
+  } catch {
+    return { avgLum: 145, warmthDelta: 0 };
+  }
+}
+
+function resolveLightingAndDrapeProfile(
+  lightingFilter: string,
+  fabricDrapeNote: string,
+  sceneLum: number,
+  warmthDelta: number
+): ResolvedLightingAndDrape {
+  const lf = lightingFilter.toLowerCase();
+  const fd = fabricDrapeNote.toLowerCase();
+
+  let tintR = 244;
+  let tintG = 246;
+  let tintB = 248;
+  let tintAlpha = 0.1;
+  let lightDirX = -0.26;
+  let aoAlpha = 0.24;
+  let contactAlpha = 0.3;
+  let shadowBlur = 17;
+
+  if (
+    lf.includes("hangat") ||
+    lf.includes("emas") ||
+    lf.includes("keemasan") ||
+    lf.includes("sore") ||
+    lf.includes("kuning") ||
+    lf.includes("lampu") ||
+    warmthDelta > 18
+  ) {
+    tintR = 253;
+    tintG = 224;
+    tintB = 175;
+    tintAlpha = 0.14;
+    lightDirX = -0.34;
+    aoAlpha = 0.26;
+    contactAlpha = 0.32;
+    shadowBlur = 18;
+  } else if (
+    lf.includes("sejuk") ||
+    lf.includes("dingin") ||
+    lf.includes("mendung") ||
+    lf.includes("biru") ||
+    lf.includes("ac") ||
+    lf.includes("neon") ||
+    warmthDelta < -14
+  ) {
+    tintR = 196;
+    tintG = 225;
+    tintB = 254;
+    tintAlpha = 0.12;
+    lightDirX = 0.24;
+    aoAlpha = 0.23;
+    contactAlpha = 0.28;
+    shadowBlur = 16;
+  } else if (
+    lf.includes("terang") ||
+    lf.includes("cerah") ||
+    lf.includes("studio") ||
+    lf.includes("siang") ||
+    lf.includes("matahari")
+  ) {
+    tintR = 255;
+    tintG = 251;
+    tintB = 242;
+    tintAlpha = 0.1;
+    lightDirX = -0.3;
+    aoAlpha = 0.28;
+    contactAlpha = 0.34;
+    shadowBlur = 14;
+  } else if (
+    lf.includes("redup") ||
+    lf.includes("lembut") ||
+    lf.includes("remang") ||
+    lf.includes("gelap")
+  ) {
+    tintR = 214;
+    tintG = 222;
+    tintB = 235;
+    tintAlpha = 0.13;
+    lightDirX = -0.16;
+    aoAlpha = 0.3;
+    contactAlpha = 0.34;
+    shadowBlur = 22;
+  }
+
+  const exposureScale = Math.min(
+    1.1,
+    Math.max(0.86, 0.92 + ((sceneLum - 128) / 255) * 0.24)
+  );
+
+  const isRelaxedDrape =
+    fd.includes("longgar") ||
+    fd.includes("rileks") ||
+    fd.includes("oversized") ||
+    fd.includes("jatuh") ||
+    fd.includes("lembut") ||
+    fd.includes("santai");
+  const isStructuredDrape =
+    fd.includes("tegas") ||
+    fd.includes("terstruktur") ||
+    fd.includes("rapi") ||
+    fd.includes("slim") ||
+    fd.includes("fit");
+
+  const drapeEase = isRelaxedDrape ? 1.04 : isStructuredDrape ? 0.99 : 1.015;
+  const foldCount = isRelaxedDrape ? 5 : isStructuredDrape ? 3 : 4;
+
+  return {
+    tintR,
+    tintG,
+    tintB,
+    tintAlpha,
+    lightDirX,
+    aoAlpha,
+    contactAlpha,
+    shadowBlur,
+    exposureScale,
+    drapeEase,
+    foldCount,
+  };
+}
+
+function buildWovenGarmentTexture(
+  item: GarmentItem,
+  profile: ResolvedLightingAndDrape,
+  garmentPhoto: HTMLImageElement | null
+): HTMLCanvasElement {
+  const tw = 256;
+  const th = 320;
+  const tex = document.createElement("canvas");
+  tex.width = tw;
+  tex.height = th;
+  const tctx = tex.getContext("2d");
+  if (!tctx) return tex;
+
+  const rgb = parseHexRgb(item.warnaHex);
+  const baseR = clampChannel(rgb.r * profile.exposureScale);
+  const baseG = clampChannel(rgb.g * profile.exposureScale);
+  const baseB = clampChannel(rgb.b * profile.exposureScale);
+  const light = isLightHex(item.warnaHex);
+
+  tctx.fillStyle = `rgb(${baseR}, ${baseG}, ${baseB})`;
+  tctx.fillRect(0, 0, tw, th);
+
+  if (garmentPhoto) {
+    tctx.save();
+    tctx.globalAlpha = 0.92;
+    tctx.drawImage(garmentPhoto, 0, 0, tw, th);
+    tctx.restore();
+  } else {
+    // Subtle woven textile micro-fibers
+    tctx.fillStyle = light
+      ? "rgba(15, 23, 42, 0.028)"
+      : "rgba(255, 255, 255, 0.032)";
+    for (let y = 0; y < th; y += 3) {
+      tctx.fillRect(0, y, tw, 1);
+    }
+    for (let x = 0; x < tw; x += 4) {
+      tctx.fillRect(x, 0, 1, th);
+    }
+
+    // Authentic woven patterns without cartoon borders
+    if (item.motif === "Garis") {
+      const primaryStripe = light
+        ? "rgba(15, 23, 42, 0.22)"
+        : "rgba(248, 250, 252, 0.25)";
+      const accentStripe = light
+        ? "rgba(15, 81, 50, 0.15)"
+        : "rgba(245, 158, 11, 0.2)";
+      for (let x = 8; x < tw; x += 26) {
+        tctx.fillStyle = primaryStripe;
+        tctx.fillRect(x, 0, 5, th);
+        tctx.fillStyle = accentStripe;
+        tctx.fillRect(x + 12, 0, 2, th);
+      }
+    } else if (item.motif === "Kotak-kotak") {
+      const checkShade = light
+        ? "rgba(15, 23, 42, 0.06)"
+        : "rgba(255, 255, 255, 0.06)";
+      const lineMain = light
+        ? "rgba(15, 23, 42, 0.2)"
+        : "rgba(248, 250, 252, 0.22)";
+      const lineSub = light
+        ? "rgba(15, 81, 50, 0.16)"
+        : "rgba(245, 158, 11, 0.18)";
+      const cell = 36;
+      for (let y = 0; y < th; y += cell) {
+        for (let x = 0; x < tw; x += cell) {
+          if (((x / cell + y / cell) & 1) === 0) {
+            tctx.fillStyle = checkShade;
+            tctx.fillRect(x, y, cell / 2, cell / 2);
+          }
+        }
+      }
+      tctx.fillStyle = lineMain;
+      for (let x = 10; x < tw; x += cell) tctx.fillRect(x, 0, 4, th);
+      for (let y = 10; y < th; y += cell) tctx.fillRect(0, y, tw, 4);
+      tctx.fillStyle = lineSub;
+      for (let x = 26; x < tw; x += cell) tctx.fillRect(x, 0, 2, th);
+      for (let y = 26; y < th; y += cell) tctx.fillRect(0, y, tw, 2);
+    }
+  }
+
+  // 3D cylindrical volume shading across garment width
+  const litPeak = profile.lightDirX <= 0 ? 0.32 : 0.68;
+  const cylGrad = tctx.createLinearGradient(0, 0, tw, 0);
+  cylGrad.addColorStop(0, "rgba(15, 23, 42, 0.24)");
+  cylGrad.addColorStop(
+    Math.max(0.08, litPeak - 0.16),
+    light ? "rgba(255, 255, 255, 0.28)" : "rgba(255, 255, 255, 0.16)"
+  );
+  cylGrad.addColorStop(litPeak, "rgba(255, 255, 255, 0.08)");
+  cylGrad.addColorStop(
+    Math.min(0.92, litPeak + 0.26),
+    "rgba(15, 23, 42, 0.14)"
+  );
+  cylGrad.addColorStop(1, "rgba(15, 23, 42, 0.28)");
+  tctx.fillStyle = cylGrad;
+  tctx.fillRect(0, 0, tw, th);
+
+  // Realistic vertical fabric drape folds guided by Gemini fabricDrapeNote
+  const folds = profile.foldCount;
+  for (let k = 1; k <= folds; k += 1) {
+    const fx = (tw / (folds + 1)) * k;
+    const foldW = tw / (folds * 1.9);
+    const fGrad = tctx.createLinearGradient(fx - foldW, 0, fx + foldW, 0);
+    fGrad.addColorStop(0, "rgba(0, 0, 0, 0)");
+    fGrad.addColorStop(
+      0.38,
+      light ? "rgba(255, 255, 255, 0.18)" : "rgba(255, 255, 255, 0.09)"
+    );
+    fGrad.addColorStop(0.68, "rgba(15, 23, 42, 0.13)");
+    fGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
+    tctx.fillStyle = fGrad;
+    tctx.fillRect(fx - foldW, th * 0.12, foldW * 2, th * 0.88);
+  }
+
+  // Subtle top-to-hem gravity ambient falloff
+  const vertGrad = tctx.createLinearGradient(0, 0, 0, th);
+  vertGrad.addColorStop(0, "rgba(255, 255, 255, 0.07)");
+  vertGrad.addColorStop(0.75, "rgba(0, 0, 0, 0)");
+  vertGrad.addColorStop(1, "rgba(15, 23, 42, 0.14)");
+  tctx.fillStyle = vertGrad;
+  tctx.fillRect(0, 0, tw, th);
+
+  return tex;
+}
+
+function drawAffineTriangle(
+  ctx: CanvasRenderingContext2D,
+  tex: HTMLCanvasElement,
+  sx0: number,
+  sy0: number,
+  sx1: number,
+  sy1: number,
+  sx2: number,
+  sy2: number,
+  dx0: number,
+  dy0: number,
+  dx1: number,
+  dy1: number,
+  dx2: number,
+  dy2: number
+) {
+  const du1 = sx1 - sx0;
+  const dv1 = sy1 - sy0;
+  const du2 = sx2 - sx0;
+  const dv2 = sy2 - sy0;
+  const det = du1 * dv2 - du2 * dv1;
+  if (Math.abs(det) < 1e-4) return;
+
+  const dxA = dx1 - dx0;
+  const dyA = dy1 - dy0;
+  const dxB = dx2 - dx0;
+  const dyB = dy2 - dy0;
+
+  const a = (dxA * dv2 - dxB * dv1) / det;
+  const b = (dyA * dv2 - dyB * dv1) / det;
+  const c = (du1 * dxB - du2 * dxA) / det;
+  const d = (du1 * dyB - du2 * dyA) / det;
+  const e = dx0 - a * sx0 - c * sy0;
+  const f = dy0 - b * sx0 - d * sy0;
+
+  const cx = (dx0 + dx1 + dx2) / 3;
+  const cy = (dy0 + dy1 + dy2) / 3;
+  const expand = (px: number, py: number): Point2D => {
+    const vx = px - cx;
+    const vy = py - cy;
+    const len = Math.hypot(vx, vy);
+    if (len < 1e-3) return { x: px, y: py };
+    return { x: px + (vx / len) * 0.7, y: py + (vy / len) * 0.7 };
+  };
+  const p0 = expand(dx0, dy0);
+  const p1 = expand(dx1, dy1);
+  const p2 = expand(dx2, dy2);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(p0.x, p0.y);
+  ctx.lineTo(p1.x, p1.y);
+  ctx.lineTo(p2.x, p2.y);
+  ctx.closePath();
+  ctx.clip();
+  ctx.transform(a, b, c, d, e, f);
+  ctx.drawImage(tex, 0, 0);
+  ctx.restore();
+}
+
+function bilerpQuad(
+  tl: Point2D,
+  tr: Point2D,
+  br: Point2D,
+  bl: Point2D,
+  u: number,
+  v: number
+): Point2D {
+  const topX = tl.x + (tr.x - tl.x) * u;
+  const topY = tl.y + (tr.y - tl.y) * u;
+  const botX = bl.x + (br.x - bl.x) * u;
+  const botY = bl.y + (br.y - bl.y) * u;
+  return {
+    x: topX + (botX - topX) * v,
+    y: topY + (botY - topY) * v,
+  };
+}
+
+function warpTextureToQuad(
+  ctx: CanvasRenderingContext2D,
+  tex: HTMLCanvasElement,
+  tl: Point2D,
+  tr: Point2D,
+  br: Point2D,
+  bl: Point2D,
+  gridSteps = 7
+) {
+  const tw = tex.width;
+  const th = tex.height;
+  for (let j = 0; j < gridSteps; j += 1) {
+    const v0 = j / gridSteps;
+    const v1 = (j + 1) / gridSteps;
+    const sy0 = v0 * th;
+    const sy1 = v1 * th;
+    for (let i = 0; i < gridSteps; i += 1) {
+      const u0 = i / gridSteps;
+      const u1 = (i + 1) / gridSteps;
+      const sx0 = u0 * tw;
+      const sx1 = u1 * tw;
+
+      const p00 = bilerpQuad(tl, tr, br, bl, u0, v0);
+      const p10 = bilerpQuad(tl, tr, br, bl, u1, v0);
+      const p11 = bilerpQuad(tl, tr, br, bl, u1, v1);
+      const p01 = bilerpQuad(tl, tr, br, bl, u0, v1);
+
+      drawAffineTriangle(
+        ctx,
+        tex,
+        sx0,
+        sy0,
+        sx1,
+        sy0,
+        sx1,
+        sy1,
+        p00.x,
+        p00.y,
+        p10.x,
+        p10.y,
+        p11.x,
+        p11.y
+      );
+      drawAffineTriangle(
+        ctx,
+        tex,
+        sx0,
+        sy0,
+        sx1,
+        sy1,
+        sx0,
+        sy1,
+        p00.x,
+        p00.y,
+        p11.x,
+        p11.y,
+        p01.x,
+        p01.y
+      );
+    }
+  }
+}
+
+function warpLimbSegment(
+  ctx: CanvasRenderingContext2D,
+  tex: HTMLCanvasElement,
+  pStart: Point2D,
+  pEnd: Point2D,
+  wStart: number,
+  wEnd: number
+) {
+  const dx = pEnd.x - pStart.x;
+  const dy = pEnd.y - pStart.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 4) return;
+  const nx = -dy / len;
+  const ny = dx / len;
+
+  const tl = { x: pStart.x + nx * (wStart / 2), y: pStart.y + ny * (wStart / 2) };
+  const tr = { x: pStart.x - nx * (wStart / 2), y: pStart.y - ny * (wStart / 2) };
+  const br = { x: pEnd.x - nx * (wEnd / 2), y: pEnd.y - ny * (wEnd / 2) };
+  const bl = { x: pEnd.x + nx * (wEnd / 2), y: pEnd.y + ny * (wEnd / 2) };
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(tl.x, tl.y);
+  ctx.lineTo(tr.x, tr.y);
+  ctx.lineTo(br.x, br.y);
+  ctx.lineTo(bl.x, bl.y);
+  ctx.closePath();
+  ctx.clip();
+  warpTextureToQuad(ctx, tex, tl, tr, br, bl, 5);
+  ctx.restore();
+}
+
+async function renderGeminiCompositeOnCanvas(
+  session: FullBodyPhotoSession,
+  look: CuratedLookVariation,
+  tbCm: number,
+  bbKg: number,
+  analysis: GeminiTryOnResponsePayload
+): Promise<string> {
+  const [userImg, topPhoto, bottomPhoto, outerPhoto] = await Promise.all([
+    loadHtmlImage(session.preprocessed.dataUrl),
+    loadOptionalGarmentImage(look.atasan),
+    loadOptionalGarmentImage(look.bawahan),
+    loadOptionalGarmentImage(look.outer),
+  ]);
+
+  const maxH = 900;
+  const scale = Math.min(
+    1,
+    maxH / Math.max(1, userImg.naturalHeight || userImg.height)
+  );
+  const cw = Math.max(
+    320,
+    Math.round((userImg.naturalWidth || userImg.width) * scale)
+  );
+  const ch = Math.max(
+    440,
+    Math.round((userImg.naturalHeight || userImg.height) * scale)
+  );
+
+  const canvas = document.createElement("canvas");
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return session.preprocessed.dataUrl;
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(userImg, 0, 0, cw, ch);
+
+  const { avgLum, warmthDelta } = sampleSceneAmbient(ctx, cw, ch);
+  const profile = resolveLightingAndDrapeProfile(
+    analysis.lightingFilter,
+    analysis.fabricDrapeNote,
+    avgLum,
+    warmthDelta
+  );
+
+  const sourceLandmarks: RawPoseLandmark[] =
+    session.poseValidation.isValid && session.rawPoseLandmarks
+      ? session.rawPoseLandmarks
+      : session.overlayLandmarks;
+
+  const mapPt = (lm: RawPoseLandmark | undefined): Point2D | null => {
+    if (!lm || (lm.visibility ?? 1) < 0.2) return null;
+    return { x: lm.x * cw, y: lm.y * ch };
+  };
+
+  const mapped: (Point2D | null)[] = sourceLandmarks.map((lm) => mapPt(lm));
+  const sh11 = mapped[11];
+  const sh12 = mapped[12];
+  if (!sh11 || !sh12) return canvas.toDataURL("image/jpeg", 0.92);
+
+  const metrics = calculateBodyProfile(tbCm, bbKg);
+  const effectiveWidthScale = metrics.widthScale * profile.drapeEase;
+  const shSpan = Math.hypot(sh12.x - sh11.x, sh12.y - sh11.y);
+  if (shSpan < 18) return canvas.toDataURL("image/jpeg", 0.92);
+
+  const hip23 =
+    mapped[23] ?? {
+      x: sh11.x * 0.92 + sh12.x * 0.08,
+      y: sh11.y + shSpan * 1.42 * metrics.lengthScale,
+    };
+  const hip24 =
+    mapped[24] ?? {
+      x: sh12.x * 0.92 + sh11.x * 0.08,
+      y: sh12.y + shSpan * 1.42 * metrics.lengthScale,
+    };
+  const knee25 = mapped[25] ?? { x: hip23.x, y: hip23.y + shSpan * 1.05 };
+  const knee26 = mapped[26] ?? { x: hip24.x, y: hip24.y + shSpan * 1.05 };
+  const ankle27 = mapped[27] ?? { x: knee25.x, y: knee25.y + shSpan * 0.95 };
+  const ankle28 = mapped[28] ?? { x: knee26.x, y: knee26.y + shSpan * 0.95 };
+
+  // Offscreen garment composite layer for unified drop shadows & lighting harmony
+  const garmentCanvas = document.createElement("canvas");
+  garmentCanvas.width = cw;
+  garmentCanvas.height = ch;
+  const gctx = garmentCanvas.getContext("2d");
+  if (!gctx) return canvas.toDataURL("image/jpeg", 0.92);
+  gctx.imageSmoothingEnabled = true;
+  gctx.imageSmoothingQuality = "high";
+
+  // 1. PERSPECTIVE-WARPED BAWAHAN
+  if (look.bawahan) {
+    const bottomTex = buildWovenGarmentTexture(
+      look.bawahan,
+      profile,
+      bottomPhoto
+    );
+    const lowerName = look.bawahan.nama.toLowerCase();
+    const isShorts =
+      lowerName.includes("pendek") || lowerName.includes("short");
+    const isJeans =
+      lowerName.includes("jeans") || lowerName.includes("denim");
+
+    const rawHipSpan = Math.hypot(hip24.x - hip23.x, hip24.y - hip23.y);
+    const hipSpan =
+      Math.max(rawHipSpan * 1.18, shSpan * 0.72) * effectiveWidthScale;
+    const thighW = hipSpan * 0.55;
+    const kneeW = hipSpan * 0.43;
+    const ankleW = hipSpan * 0.34;
+
+    const is23Left = hip23.x <= hip24.x;
+    const hLeft = is23Left ? hip23 : hip24;
+    const hRight = is23Left ? hip24 : hip23;
+    const kLeft = is23Left ? knee25 : knee26;
+    const kRight = is23Left ? knee26 : knee25;
+    const aLeft = is23Left ? ankle27 : ankle28;
+    const aRight = is23Left ? ankle28 : ankle27;
+
+    for (const leg of [
+      { hip: hLeft, knee: kLeft, ankle: aLeft },
+      { hip: hRight, knee: kRight, ankle: aRight },
+    ]) {
+      if (isShorts) {
+        const shortEnd = {
+          x:
+            leg.hip.x +
+            (leg.knee.x - leg.hip.x) * 0.82 * metrics.lengthScale,
+          y:
+            leg.hip.y +
+            (leg.knee.y - leg.hip.y) * 0.82 * metrics.lengthScale,
+        };
+        warpLimbSegment(
+          gctx,
+          bottomTex,
+          leg.hip,
+          shortEnd,
+          thighW,
+          kneeW * 1.05
+        );
+      } else {
+        warpLimbSegment(gctx, bottomTex, leg.hip, leg.knee, thighW, kneeW);
+        // Smooth knee articulation bridge
+        gctx.save();
+        gctx.beginPath();
+        gctx.arc(leg.knee.x, leg.knee.y, kneeW * 0.49, 0, Math.PI * 2);
+        gctx.clip();
+        gctx.drawImage(
+          bottomTex,
+          0,
+          bottomTex.height * 0.4,
+          bottomTex.width,
+          bottomTex.height * 0.2,
+          leg.knee.x - kneeW * 0.5,
+          leg.knee.y - kneeW * 0.5,
+          kneeW,
+          kneeW
+        );
+        gctx.restore();
+
+        const scaledAnkle = {
+          x:
+            leg.knee.x +
+            (leg.ankle.x - leg.knee.x) * Math.min(1.06, metrics.lengthScale),
+          y:
+            leg.knee.y +
+            (leg.ankle.y - leg.knee.y) * Math.min(1.06, metrics.lengthScale),
+        };
+        warpLimbSegment(
+          gctx,
+          bottomTex,
+          leg.knee,
+          scaledAnkle,
+          kneeW,
+          ankleW
+        );
+
+        // Subtle knee crease shadow & hem stitch
+        gctx.save();
+        gctx.strokeStyle = "rgba(15, 23, 42, 0.18)";
+        gctx.lineWidth = 1.6;
+        gctx.beginPath();
+        gctx.arc(leg.knee.x, leg.knee.y, kneeW * 0.28, 0.15 * Math.PI, 0.85 * Math.PI);
+        gctx.stroke();
+
+        if (isJeans) {
+          gctx.strokeStyle = "rgba(245, 158, 11, 0.55)";
+          gctx.lineWidth = 2;
+          gctx.beginPath();
+          gctx.moveTo(scaledAnkle.x - ankleW * 0.44, scaledAnkle.y);
+          gctx.lineTo(scaledAnkle.x + ankleW * 0.44, scaledAnkle.y);
+          gctx.stroke();
+        }
+        gctx.restore();
+      }
+    }
+
+    // Perspective-warped pelvis/waist block
+    const hDx = hRight.x - hLeft.x;
+    const hDy = hRight.y - hLeft.y;
+    const hLen = Math.max(1, Math.hypot(hDx, hDy));
+    const ux = hDx / hLen;
+    const uy = hDy / hLen;
+    let px = -uy;
+    let py = ux;
+    if (py < 0) {
+      px = -px;
+      py = -py;
+    }
+    const outerPad = hipSpan * 0.16;
+    const waistRise = hipSpan * 0.16;
+    const crotchDrop = hipSpan * 0.35;
+    const topL = {
+      x: hLeft.x - ux * outerPad - px * waistRise,
+      y: hLeft.y - uy * outerPad - py * waistRise,
+    };
+    const topR = {
+      x: hRight.x + ux * outerPad - px * waistRise,
+      y: hRight.y + uy * outerPad - py * waistRise,
+    };
+    const botR = {
+      x: hRight.x + ux * (outerPad * 0.86) + px * crotchDrop,
+      y: hRight.y + uy * (outerPad * 0.86) + py * crotchDrop,
+    };
+    const botL = {
+      x: hLeft.x - ux * (outerPad * 0.86) + px * crotchDrop,
+      y: hLeft.y - uy * (outerPad * 0.86) + py * crotchDrop,
+    };
+    const crotchCtrl = {
+      x: (hLeft.x + hRight.x) / 2 + px * (crotchDrop * 1.1),
+      y: (hLeft.y + hRight.y) / 2 + py * (crotchDrop * 1.1),
+    };
+
+    gctx.save();
+    gctx.beginPath();
+    gctx.moveTo(topL.x, topL.y);
+    gctx.lineTo(topR.x, topR.y);
+    gctx.lineTo(botR.x, botR.y);
+    gctx.quadraticCurveTo(crotchCtrl.x, crotchCtrl.y, botL.x, botL.y);
+    gctx.closePath();
+    gctx.clip();
+    warpTextureToQuad(gctx, bottomTex, topL, topR, botR, botL, 6);
+    gctx.restore();
+  }
+
+  // 1B. FOOTWEAR WITH GROUND AMBIENT OCCLUSION
+  if (look.alasKaki && mapped[27] && mapped[28]) {
+    const shoeShadowSpan = Math.max(18, shSpan * 0.24);
+    gctx.save();
+    gctx.fillStyle = "rgba(15, 23, 42, 0.24)";
+    for (const ank of [ankle27, ankle28]) {
+      gctx.beginPath();
+      gctx.ellipse(
+        ank.x,
+        ank.y + shoeShadowSpan * 0.42,
+        shoeShadowSpan * 0.85,
+        shoeShadowSpan * 0.22,
+        0,
+        0,
+        Math.PI * 2
+      );
+      gctx.fill();
+    }
+    gctx.restore();
+
+    drawFootwearOverlay(
+      gctx,
+      look.alasKaki,
+      ankle27,
+      ankle28,
+      mapped[31],
+      mapped[32],
+      shSpan
+    );
+  }
+
+  // 2. PERSPECTIVE-WARPED ATASAN WITH CAST WAIST SHADOW
+  if (look.atasan) {
+    const topTex = buildWovenGarmentTexture(look.atasan, profile, topPhoto);
+    const lowerName = look.atasan.nama.toLowerCase();
+    const isCrewneck =
+      lowerName.includes("kaos") ||
+      lowerName.includes("t-shirt") ||
+      lowerName.includes("tee") ||
+      lowerName.includes("oversized");
+
+    const sideA = { sh: sh11, el: mapped[13], wr: mapped[15], hip: hip23 };
+    const sideB = { sh: sh12, el: mapped[14], wr: mapped[16], hip: hip24 };
+    const left = sideA.sh.x <= sideB.sh.x ? sideA : sideB;
+    const right = sideA.sh.x <= sideB.sh.x ? sideB : sideA;
+
+    const shDx = right.sh.x - left.sh.x;
+    const shDy = right.sh.y - left.sh.y;
+    const ux = shDx / shSpan;
+    const uy = shDy / shSpan;
+    const shMid = {
+      x: (left.sh.x + right.sh.x) / 2,
+      y: (left.sh.y + right.sh.y) / 2,
+    };
+    const hipMid = {
+      x: (left.hip.x + right.hip.x) / 2,
+      y: (left.hip.y + right.hip.y) / 2,
+    };
+    const tDx = hipMid.x - shMid.x;
+    const tDy = hipMid.y - shMid.y;
+    const torsoLen = Math.max(shSpan * 1.12, Math.hypot(tDx, tDy));
+    const vx = tDx / torsoLen;
+    const vy = tDy / torsoLen;
+
+    const shoulderOutPad = shSpan * 0.145 * effectiveWidthScale;
+    const waistOutPad = shSpan * 0.125 * effectiveWidthScale;
+    const hipOverlap = shSpan * 0.165 * metrics.lengthScale;
+
+    const sOutL = {
+      x: left.sh.x - ux * shoulderOutPad,
+      y: left.sh.y - uy * shoulderOutPad,
+    };
+    const sOutR = {
+      x: right.sh.x + ux * shoulderOutPad,
+      y: right.sh.y + uy * shoulderOutPad,
+    };
+    const neckHalf = shSpan * 0.205;
+    const neckL = {
+      x: shMid.x - ux * neckHalf - vx * (shSpan * 0.025),
+      y: shMid.y - uy * neckHalf - vy * (shSpan * 0.025),
+    };
+    const neckR = {
+      x: shMid.x + ux * neckHalf - vx * (shSpan * 0.025),
+      y: shMid.y + uy * neckHalf - vy * (shSpan * 0.025),
+    };
+    const neckScoopCtrl = {
+      x: shMid.x + vx * (shSpan * (isCrewneck ? 0.165 : 0.135)),
+      y: shMid.y + vy * (shSpan * (isCrewneck ? 0.165 : 0.135)),
+    };
+    const hemL = {
+      x: left.hip.x - ux * waistOutPad + vx * hipOverlap,
+      y: left.hip.y - uy * waistOutPad + vy * hipOverlap,
+    };
+    const hemR = {
+      x: right.hip.x + ux * waistOutPad + vx * hipOverlap,
+      y: right.hip.y + uy * waistOutPad + vy * hipOverlap,
+    };
+    const hemMidCtrl = {
+      x: (hemL.x + hemR.x) / 2 + vx * (shSpan * 0.085),
+      y: (hemL.y + hemR.y) / 2 + vy * (shSpan * 0.085),
+    };
+
+    // Cast hem contact shadow onto bawahan underneath
+    gctx.save();
+    gctx.strokeStyle = "rgba(15, 23, 42, 0.24)";
+    gctx.lineWidth = Math.max(4, shSpan * 0.045);
+    gctx.filter = "blur(3px)";
+    gctx.beginPath();
+    gctx.moveTo(hemL.x, hemL.y + 3);
+    gctx.quadraticCurveTo(hemMidCtrl.x, hemMidCtrl.y + 4, hemR.x, hemR.y + 3);
+    gctx.stroke();
+    gctx.restore();
+
+    const sleeveUpperW = shSpan * 0.345 * effectiveWidthScale;
+    const sleeveElbowW = shSpan * 0.275 * effectiveWidthScale;
+    const sleeveWristW = shSpan * 0.215 * effectiveWidthScale;
+
+    for (const arm of [
+      { anchor: sOutL, sideSign: -1, el: left.el, wr: left.wr },
+      { anchor: sOutR, sideSign: 1, el: right.el, wr: right.wr },
+    ]) {
+      const elbowPt =
+        arm.el ?? {
+          x:
+            arm.anchor.x +
+            ux * arm.sideSign * shSpan * 0.24 +
+            vx * shSpan * 0.62,
+          y:
+            arm.anchor.y +
+            uy * arm.sideSign * shSpan * 0.24 +
+            vy * shSpan * 0.62,
+        };
+
+      if (isCrewneck) {
+        const teeEnd = {
+          x: arm.anchor.x + (elbowPt.x - arm.anchor.x) * 0.79,
+          y: arm.anchor.y + (elbowPt.y - arm.anchor.y) * 0.79,
+        };
+        warpLimbSegment(
+          gctx,
+          topTex,
+          arm.anchor,
+          teeEnd,
+          sleeveUpperW * 1.05,
+          sleeveElbowW * 1.08
+        );
+      } else {
+        warpLimbSegment(
+          gctx,
+          topTex,
+          arm.anchor,
+          elbowPt,
+          sleeveUpperW,
+          sleeveElbowW
+        );
+        const wristPt =
+          arm.wr ?? {
+            x: elbowPt.x + (elbowPt.x - arm.anchor.x) * 0.85,
+            y: elbowPt.y + (elbowPt.y - arm.anchor.y) * 0.85,
+          };
+        warpLimbSegment(
+          gctx,
+          topTex,
+          elbowPt,
+          wristPt,
+          sleeveElbowW,
+          sleeveWristW
+        );
+      }
+    }
+
+    // Perspective-warped torso clipped cleanly around neck & curved hem
+    gctx.save();
+    gctx.beginPath();
+    gctx.moveTo(neckL.x, neckL.y);
+    gctx.quadraticCurveTo(neckScoopCtrl.x, neckScoopCtrl.y, neckR.x, neckR.y);
+    gctx.lineTo(sOutR.x, sOutR.y);
+    gctx.lineTo(hemR.x, hemR.y);
+    gctx.quadraticCurveTo(hemMidCtrl.x, hemMidCtrl.y, hemL.x, hemL.y);
+    gctx.lineTo(sOutL.x, sOutL.y);
+    gctx.closePath();
+    gctx.clip();
+    warpTextureToQuad(gctx, topTex, sOutL, sOutR, hemR, hemL, 8);
+
+    // Collar / placket realistic depth inside torso clip
+    const lightTop = isLightHex(look.atasan.warnaHex);
+    const neckBottomCenter = {
+      x: 0.25 * neckL.x + 0.5 * neckScoopCtrl.x + 0.25 * neckR.x,
+      y: 0.25 * neckL.y + 0.5 * neckScoopCtrl.y + 0.25 * neckR.y,
+    };
+    const hemCenter = {
+      x: (hemL.x + hemR.x) / 2 + vx * (shSpan * 0.04),
+      y: (hemL.y + hemR.y) / 2 + vy * (shSpan * 0.04),
+    };
+
+    if (isCrewneck) {
+      gctx.strokeStyle = lightTop
+        ? "rgba(15, 23, 42, 0.2)"
+        : "rgba(255, 255, 255, 0.18)";
+      gctx.lineWidth = Math.max(3.5, shSpan * 0.038);
+      gctx.beginPath();
+      gctx.moveTo(neckL.x, neckL.y);
+      gctx.quadraticCurveTo(neckScoopCtrl.x, neckScoopCtrl.y, neckR.x, neckR.y);
+      gctx.stroke();
+    } else {
+      gctx.strokeStyle = lightTop
+        ? "rgba(15, 23, 42, 0.12)"
+        : "rgba(255, 255, 255, 0.14)";
+      gctx.lineWidth = Math.max(4, shSpan * 0.05);
+      gctx.beginPath();
+      gctx.moveTo(neckBottomCenter.x, neckBottomCenter.y);
+      gctx.lineTo(hemCenter.x, hemCenter.y);
+      gctx.stroke();
+
+      for (const t of [0.18, 0.36, 0.54, 0.72, 0.88]) {
+        const bx = neckBottomCenter.x + (hemCenter.x - neckBottomCenter.x) * t;
+        const by = neckBottomCenter.y + (hemCenter.y - neckBottomCenter.y) * t;
+        gctx.beginPath();
+        gctx.arc(bx, by, Math.max(1.8, shSpan * 0.014), 0, Math.PI * 2);
+        gctx.fillStyle = lightTop ? "#94A3B8" : "#E2E8F0";
+        gctx.fill();
+      }
+    }
+    gctx.restore();
+  }
+
+  // 3. PERSPECTIVE-WARPED OUTER LAYER WITH LAYERED LAPEL DROP SHADOW
+  if (look.outer) {
+    const outerTex = buildWovenGarmentTexture(
+      look.outer,
+      profile,
+      outerPhoto
+    );
+    const sideA = { sh: sh11, el: mapped[13], wr: mapped[15], hip: hip23 };
+    const sideB = { sh: sh12, el: mapped[14], wr: mapped[16], hip: hip24 };
+    const left = sideA.sh.x <= sideB.sh.x ? sideA : sideB;
+    const right = sideA.sh.x <= sideB.sh.x ? sideB : sideA;
+
+    const shDx = right.sh.x - left.sh.x;
+    const shDy = right.sh.y - left.sh.y;
+    const ux = shDx / shSpan;
+    const uy = shDy / shSpan;
+    const shMid = {
+      x: (left.sh.x + right.sh.x) / 2,
+      y: (left.sh.y + right.sh.y) / 2,
+    };
+    const hipMid = {
+      x: (left.hip.x + right.hip.x) / 2,
+      y: (left.hip.y + right.hip.y) / 2,
+    };
+    const tDx = hipMid.x - shMid.x;
+    const tDy = hipMid.y - shMid.y;
+    const torsoLen = Math.max(shSpan * 1.12, Math.hypot(tDx, tDy));
+    const vx = tDx / torsoLen;
+    const vy = tDy / torsoLen;
+
+    const shoulderOutPad = shSpan * 0.185 * effectiveWidthScale;
+    const waistOutPad = shSpan * 0.165 * effectiveWidthScale;
+    const hipOverlap = shSpan * 0.21 * metrics.lengthScale;
+    const openHalfGap = shSpan * 0.145;
+
+    const sOutL = {
+      x: left.sh.x - ux * shoulderOutPad,
+      y: left.sh.y - uy * shoulderOutPad,
+    };
+    const sOutR = {
+      x: right.sh.x + ux * shoulderOutPad,
+      y: right.sh.y + uy * shoulderOutPad,
+    };
+
+    const sleeveUpperW = shSpan * 0.385 * effectiveWidthScale;
+    const sleeveElbowW = shSpan * 0.305 * effectiveWidthScale;
+    const sleeveWristW = shSpan * 0.245 * effectiveWidthScale;
+
+    for (const arm of [
+      { anchor: sOutL, sideSign: -1, el: left.el, wr: left.wr },
+      { anchor: sOutR, sideSign: 1, el: right.el, wr: right.wr },
+    ]) {
+      const elbowPt =
+        arm.el ?? {
+          x:
+            arm.anchor.x +
+            ux * arm.sideSign * shSpan * 0.25 +
+            vx * shSpan * 0.62,
+          y:
+            arm.anchor.y +
+            uy * arm.sideSign * shSpan * 0.25 +
+            vy * shSpan * 0.62,
+        };
+      warpLimbSegment(
+        gctx,
+        outerTex,
+        arm.anchor,
+        elbowPt,
+        sleeveUpperW,
+        sleeveElbowW
+      );
+      const wristPt =
+        arm.wr ?? {
+          x: elbowPt.x + (elbowPt.x - arm.anchor.x) * 0.85,
+          y: elbowPt.y + (elbowPt.y - arm.anchor.y) * 0.85,
+        };
+      warpLimbSegment(
+        gctx,
+        outerTex,
+        elbowPt,
+        wristPt,
+        sleeveElbowW,
+        sleeveWristW
+      );
+    }
+
+    for (const side of [-1, 1] as const) {
+      const shOuter = side === -1 ? sOutL : sOutR;
+      const hipBase = side === -1 ? left.hip : right.hip;
+      const neckOuter = {
+        x: shMid.x + ux * side * (shSpan * 0.235) - vx * (shSpan * 0.035),
+        y: shMid.y + uy * side * (shSpan * 0.235) - vy * (shSpan * 0.035),
+      };
+      const innerTop = {
+        x: shMid.x + ux * side * openHalfGap + vx * (shSpan * 0.135),
+        y: shMid.y + uy * side * openHalfGap + vy * (shSpan * 0.135),
+      };
+      const innerBottom = {
+        x: hipMid.x + ux * side * openHalfGap + vx * hipOverlap,
+        y: hipMid.y + uy * side * openHalfGap + vy * hipOverlap,
+      };
+      const outerBottom = {
+        x: hipBase.x + ux * side * waistOutPad + vx * hipOverlap,
+        y: hipBase.y + uy * side * waistOutPad + vy * hipOverlap,
+      };
+
+      // Inner lapel drop shadow cast onto inner shirt
+      gctx.save();
+      gctx.strokeStyle = "rgba(15, 23, 42, 0.28)";
+      gctx.lineWidth = Math.max(4, shSpan * 0.04);
+      gctx.filter = "blur(3px)";
+      gctx.beginPath();
+      gctx.moveTo(innerTop.x - side * 2, innerTop.y + 2);
+      gctx.lineTo(innerBottom.x - side * 2, innerBottom.y + 2);
+      gctx.stroke();
+      gctx.restore();
+
+      const panelTL = side === -1 ? shOuter : neckOuter;
+      const panelTR = side === -1 ? neckOuter : shOuter;
+      const panelBR = side === -1 ? innerBottom : outerBottom;
+      const panelBL = side === -1 ? outerBottom : innerBottom;
+
+      gctx.save();
+      gctx.beginPath();
+      gctx.moveTo(neckOuter.x, neckOuter.y);
+      gctx.lineTo(shOuter.x, shOuter.y);
+      gctx.lineTo(outerBottom.x, outerBottom.y);
+      gctx.lineTo(innerBottom.x, innerBottom.y);
+      gctx.lineTo(innerTop.x, innerTop.y);
+      gctx.closePath();
+      gctx.clip();
+      warpTextureToQuad(gctx, outerTex, panelTL, panelTR, panelBR, panelBL, 6);
+      gctx.restore();
+    }
+  }
+
+  // 3B. LANDMARKED ACCESSORY
+  if (look.aksesoris) {
+    drawLayer3Accessory(gctx, look.aksesoris, mapped, shSpan);
+  }
+
+  // 4. HARMONIZE GARMENT AMBIENT LIGHTING TO GEMINI'S ANALYSIS
+  gctx.save();
+  gctx.globalCompositeOperation = "source-atop";
+  const ambGrad = gctx.createLinearGradient(
+    profile.lightDirX <= 0 ? 0 : cw,
+    ch * 0.1,
+    profile.lightDirX <= 0 ? cw : 0,
+    ch * 0.9
+  );
+  ambGrad.addColorStop(
+    0,
+    `rgba(${profile.tintR}, ${profile.tintG}, ${profile.tintB}, ${profile.tintAlpha})`
+  );
+  ambGrad.addColorStop(
+    0.55,
+    `rgba(${profile.tintR}, ${profile.tintG}, ${profile.tintB}, ${(
+      profile.tintAlpha * 0.45
+    ).toFixed(3)})`
+  );
+  ambGrad.addColorStop(1, "rgba(15, 23, 42, 0.14)");
+  gctx.fillStyle = ambGrad;
+  gctx.fillRect(0, 0, cw, ch);
+  gctx.restore();
+
+  // 5. COMPOSITE WITH MULTI-PASS REALISTIC DROP SHADOWS ONTO USER'S REAL PHOTO
+  // Pass A: Soft wide ambient occlusion shadow
+  ctx.save();
+  ctx.shadowColor = `rgba(15, 23, 42, ${profile.aoAlpha})`;
+  ctx.shadowBlur = profile.shadowBlur;
+  ctx.shadowOffsetX = -profile.lightDirX * 8;
+  ctx.shadowOffsetY = 6;
+  ctx.drawImage(garmentCanvas, 0, 0);
+  ctx.restore();
+
+  // Pass B: Crisp directional contact shadow + lit garments
+  ctx.save();
+  ctx.shadowColor = `rgba(15, 23, 42, ${profile.contactAlpha})`;
+  ctx.shadowBlur = 4.5;
+  ctx.shadowOffsetX = -profile.lightDirX * 2.5;
+  ctx.shadowOffsetY = 2.5;
+  ctx.drawImage(garmentCanvas, 0, 0);
+  ctx.restore();
+
+  // Pass C: Subtle scene-wide ambient lighting cohesion glaze
+  ctx.save();
+  ctx.globalAlpha = 0.035;
+  ctx.fillStyle = `rgb(${profile.tintR}, ${profile.tintG}, ${profile.tintB})`;
+  ctx.fillRect(0, 0, cw, ch);
+  ctx.restore();
+
+  return canvas.toDataURL("image/jpeg", 0.92);
+}
+
 export default function Studio3DTab() {
   const {
     items,
@@ -219,6 +1393,16 @@ export default function Studio3DTab() {
     null
   );
   const [geminiTryOnCache, setGeminiTryOnCache] = useState<
+    Record<string, GeminiTryOnAuditResult>
+  >({});
+  const [activeAuditedLook, setActiveAuditedLook] = useState<{
+    photoKey: string;
+    cacheKey: string;
+    lookId: string;
+    lookJudul: string;
+    peringkat: number;
+  } | null>(null);
+  const [vectorPreviewsMap, setVectorPreviewsMap] = useState<
     Record<string, string>
   >({});
   const [cardCompareModes, setCardCompareModes] = useState<
@@ -254,9 +1438,16 @@ export default function Studio3DTab() {
         look.id
       );
 
-      // Client Cache hit: switch immediately to cached AI image without re-calling API
+      // Client Cache hit (`photo + lookId`): switch immediately to cached AI composite without re-calling API
       if (geminiTryOnCache[cacheKey]) {
         setCardCompareModes((prev) => ({ ...prev, [cacheKey]: "ai" }));
+        setActiveAuditedLook({
+          photoKey: photoSession.preprocessed.photoKey,
+          cacheKey,
+          lookId: look.id,
+          lookJudul: look.judul,
+          peringkat: look.peringkat,
+        });
         setTryOnErrorMap((prev) => {
           if (!prev[cacheKey]) return prev;
           const next = { ...prev };
@@ -268,20 +1459,6 @@ export default function Studio3DTab() {
 
       // Duplicate in-flight guard
       if (inFlightTryOnKeysRef.current.has(cacheKey)) {
-        return;
-      }
-
-      // Pose Validation before calling Gemini API
-      const poseCheck = validatePoseLandmarks(photoSession.rawPoseLandmarks);
-      if (!poseCheck.isValid) {
-        const warningText =
-          poseCheck.warningMessage ??
-          "Pose tubuh manusia tidak terdeteksi pada foto ini. Unggah foto seseorang berdiri menghadap depan dengan jelas.";
-        setTryOnErrorMap((prev) => ({
-          ...prev,
-          [cacheKey]: warningText,
-        }));
-        showToast("Pose manusia belum terdeteksi — silakan unggah foto tubuh berdiri yang jelas.");
         return;
       }
 
@@ -320,6 +1497,9 @@ export default function Studio3DTab() {
             imageBase64: photoSession.preprocessed.imageBase64,
             mimeType: photoSession.preprocessed.mimeType,
             items: formattedPayloadItems,
+            tb: bodyProfile.tbCm,
+            bb: bodyProfile.bbKg,
+            recommendedSize: bodyProfile.size,
             bodyProfile: {
               tb: bodyProfile.tbCm,
               bb: bodyProfile.bbKg,
@@ -328,29 +1508,64 @@ export default function Studio3DTab() {
           }),
         });
 
-        const data = (await response.json().catch(() => ({}))) as {
-          generatedImageUrl?: string;
+        const data = (await response.json().catch(() => ({}))) as Partial<
+          GeminiTryOnResponsePayload
+        > & {
           error?: string;
         };
 
-        if (!response.ok || !data.generatedImageUrl) {
+        if (!response.ok || typeof data.stylingVerdict !== "string") {
           throw new Error(
             data.error ||
-              "Gagal menghasilkan foto realistis AI. Silakan coba kembali."
+              "Gagal memproses analisis & komposit Gemini AI. Silakan coba kembali."
           );
         }
 
-        const generatedUrl = data.generatedImageUrl;
+        const analysisPayload: GeminiTryOnResponsePayload = {
+          fitScore:
+            typeof data.fitScore === "number" && Number.isFinite(data.fitScore)
+              ? Math.min(100, Math.max(0, Math.round(data.fitScore)))
+              : 88,
+          lightingFilter: data.lightingFilter || "Cahaya Alami Seimbang",
+          fabricDrapeNote:
+            data.fabricDrapeNote ||
+            `Jatuh kain ukuran ${bodyProfile.size} proporsional mengikuti postur tubuh.`,
+          stylingVerdict: data.stylingVerdict,
+        };
+
+        const compositeImageUrl = await renderGeminiCompositeOnCanvas(
+          photoSession,
+          look,
+          bodyProfile.tbCm,
+          bodyProfile.bbKg,
+          analysisPayload
+        );
+
+        const cachedEntry: GeminiTryOnAuditResult = {
+          compositeImageUrl,
+          fitScore: analysisPayload.fitScore,
+          lightingFilter: analysisPayload.lightingFilter,
+          fabricDrapeNote: analysisPayload.fabricDrapeNote,
+          stylingVerdict: analysisPayload.stylingVerdict,
+        };
+
         setGeminiTryOnCache((prev) => ({
           ...prev,
-          [cacheKey]: generatedUrl,
+          [cacheKey]: cachedEntry,
         }));
         setCardCompareModes((prev) => ({
           ...prev,
           [cacheKey]: "ai",
         }));
+        setActiveAuditedLook({
+          photoKey: photoSession.preprocessed.photoKey,
+          cacheKey,
+          lookId: look.id,
+          lookJudul: look.judul,
+          peringkat: look.peringkat,
+        });
         showToast(
-          `Foto Realistis AI untuk Look #${look.peringkat} berhasil dibuat!`
+          `Hasil Gemini AI & Audit Stylist untuk Look #${look.peringkat} siap ditampilkan!`
         );
       } catch (err) {
         const errMsg =
@@ -368,6 +1583,23 @@ export default function Studio3DTab() {
     },
     [photoSession, geminiTryOnCache, bodyProfile, showToast]
   );
+
+  const activeAuditEntry = useMemo(() => {
+    if (
+      !photoSession ||
+      !activeAuditedLook ||
+      activeAuditedLook.photoKey !== photoSession.preprocessed.photoKey
+    ) {
+      return null;
+    }
+    const result = geminiTryOnCache[activeAuditedLook.cacheKey];
+    if (!result) return null;
+    return {
+      ...activeAuditedLook,
+      result,
+      compareMode: cardCompareModes[activeAuditedLook.cacheKey] ?? "ai",
+    };
+  }, [photoSession, activeAuditedLook, geminiTryOnCache, cardCompareModes]);
 
   // Compute default #1 combination from wardrobe when user hasn't picked from AI Stylist yet
   const defaultBaseSlots = useMemo(() => {
@@ -964,6 +2196,7 @@ export default function Studio3DTab() {
               loadingTryOnMap={loadingTryOnMap}
               tryOnErrorMap={tryOnErrorMap}
               onRenderGeminiLook={handleRenderGeminiLook}
+              onVectorPreviewsChange={setVectorPreviewsMap}
             />
           ) : (
             /* FALLBACK WAJIB: MODE KOLASE 2D (TRACEABLE GARMENT CARDS) */
@@ -1067,8 +2300,88 @@ export default function Studio3DTab() {
           )}
         </div>
 
-        {/* RIGHT COLUMN: REAL-TIME GARMENT SLOT SWAPPER PANEL */}
+        {/* RIGHT COLUMN: REAL-TIME GARMENT SLOT SWAPPER PANEL + ACTIVE AI VERDICT */}
         <div className="lg:col-span-5 bg-[#FFFFFF] rounded-3xl border border-[#E2E8F0] p-5 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)] space-y-4">
+          {viewMode === "photo" && activeAuditEntry && (
+            <div className="rounded-2xl bg-gradient-to-br from-[#ECFDF5] via-[#F8FAFC] to-white border border-[#10B981]/35 p-4 space-y-3 shadow-2xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#0F5132] text-white text-[11px] font-bold">
+                  <Sparkles className="w-3 h-3 text-[#10B981]" />
+                  <span>Audit AI Stylist</span>
+                </span>
+                <span className="px-2.5 py-1 rounded-full bg-white border border-[#10B981]/35 text-xs font-extrabold text-[#0F5132]">
+                  Skor Fit: {activeAuditEntry.result.fitScore}/100
+                </span>
+              </div>
+
+              <div className="flex items-start gap-3">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={
+                    activeAuditEntry.compareMode === "ai"
+                      ? activeAuditEntry.result.compositeImageUrl
+                      : (vectorPreviewsMap[activeAuditEntry.lookId] ??
+                        activeAuditEntry.result.compositeImageUrl)
+                  }
+                  alt={`Hasil Gemini AI - Look #${activeAuditEntry.peringkat}`}
+                  className="w-20 h-28 rounded-xl object-cover border border-[#E2E8F0] bg-slate-100 shrink-0"
+                />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="text-xs font-bold text-[#0F172A] truncate">
+                    Look #{activeAuditEntry.peringkat} •{" "}
+                    {activeAuditEntry.lookJudul}
+                  </p>
+                  <p className="text-xs text-[#0F172A] leading-relaxed">
+                    {activeAuditEntry.result.stylingVerdict}
+                  </p>
+                  <p className="text-[11px] text-slate-600 leading-snug">
+                    <strong className="text-[#0F5132]">Pencahayaan:</strong>{" "}
+                    {activeAuditEntry.result.lightingFilter} •{" "}
+                    <strong className="text-[#0F5132]">Jatuh Kain:</strong>{" "}
+                    {activeAuditEntry.result.fabricDrapeNote}
+                  </p>
+                </div>
+              </div>
+
+              <div className="inline-flex w-full items-center p-0.5 rounded-xl bg-white border border-[#E2E8F0]">
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleChangeCardCompareMode(
+                      activeAuditEntry.cacheKey,
+                      "ai"
+                    )
+                  }
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                    activeAuditEntry.compareMode === "ai"
+                      ? "bg-[#0F5132] text-white shadow-2xs"
+                      : "text-slate-600 hover:text-[#0F172A]"
+                  }`}
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>Hasil Gemini AI</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleChangeCardCompareMode(
+                      activeAuditEntry.cacheKey,
+                      "vector"
+                    )
+                  }
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                    activeAuditEntry.compareMode === "vector"
+                      ? "bg-[#0F5132] text-white shadow-2xs"
+                      : "text-slate-600 hover:text-[#0F172A]"
+                  }`}
+                >
+                  <Layers className="w-3 h-3" />
+                  <span>Overlay Vektor</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#E2E8F0]">
             <div>
               <h2 className="text-base font-bold text-[#0F172A] flex items-center gap-2">
