@@ -20,6 +20,7 @@ import {
   Pause,
   SkipForward,
   Layers,
+  AlertTriangle,
 } from "lucide-react";
 import GarmentIllustration from "@/components/GarmentIllustration";
 import type {
@@ -1414,7 +1415,16 @@ export default function Studio3DTab() {
   const [tryOnErrorMap, setTryOnErrorMap] = useState<Record<string, string>>(
     {}
   );
+  const [latestTryOnError, setLatestTryOnError] = useState<string | null>(null);
   const inFlightTryOnKeysRef = useRef<Set<string>>(new Set());
+
+  const handlePhotoSessionChange = useCallback(
+    (nextSession: FullBodyPhotoSession) => {
+      setPhotoSession(nextSession);
+      setLatestTryOnError(null);
+    },
+    []
+  );
 
   const handleChangeCardCompareMode = useCallback(
     (cacheKey: string, mode: TryOnCompareViewMode) => {
@@ -1428,8 +1438,11 @@ export default function Studio3DTab() {
 
   const handleRenderGeminiLook = useCallback(
     async (look: CuratedLookVariation) => {
-      if (!photoSession) {
-        showToast("Silakan unggah foto full-body terlebih dahulu.");
+      if (!photoSession || !photoSession.preprocessed.imageBase64) {
+        const uploadMsg =
+          "Silakan unggah foto asli berformat JPEG, PNG, atau WebP terlebih dahulu.";
+        setLatestTryOnError(uploadMsg);
+        showToast(uploadMsg);
         return;
       }
 
@@ -1441,6 +1454,7 @@ export default function Studio3DTab() {
       // Client Cache hit (`photo + lookId`): switch immediately to cached AI composite without re-calling API
       if (geminiTryOnCache[cacheKey]) {
         setCardCompareModes((prev) => ({ ...prev, [cacheKey]: "ai" }));
+        setLatestTryOnError(null);
         setActiveAuditedLook({
           photoKey: photoSession.preprocessed.photoKey,
           cacheKey,
@@ -1480,6 +1494,7 @@ export default function Studio3DTab() {
 
       inFlightTryOnKeysRef.current.add(cacheKey);
       setLoadingTryOnMap((prev) => ({ ...prev, [cacheKey]: true }));
+      setLatestTryOnError(null);
       setTryOnErrorMap((prev) => {
         if (!prev[cacheKey]) return prev;
         const next = { ...prev };
@@ -1508,17 +1523,30 @@ export default function Studio3DTab() {
           }),
         });
 
-        const data = (await response.json().catch(() => ({}))) as Partial<
-          GeminiTryOnResponsePayload
-        > & {
-          error?: string;
-        };
+        const rawResponseText = await response.text();
+        let data: Partial<GeminiTryOnResponsePayload> & { error?: string } = {};
+        if (rawResponseText) {
+          try {
+            data = JSON.parse(rawResponseText) as Partial<
+              GeminiTryOnResponsePayload
+            > & {
+              error?: string;
+            };
+          } catch {
+            // Preserve rawResponseText when non-JSON error is returned
+          }
+        }
 
-        if (!response.ok || typeof data.stylingVerdict !== "string") {
-          throw new Error(
-            data.error ||
-              "Gagal memproses analisis & komposit Gemini AI. Silakan coba kembali."
-          );
+        if (
+          !response.ok ||
+          (typeof data.error === "string" && data.error.trim().length > 0)
+        ) {
+          const exactApiError =
+            typeof data.error === "string" && data.error.trim().length > 0
+              ? data.error.trim()
+              : rawResponseText.trim() ||
+                `HTTP ${response.status}: ${response.statusText || "Request Failed"}`;
+          throw new Error(exactApiError);
         }
 
         const analysisPayload: GeminiTryOnResponsePayload = {
@@ -1526,11 +1554,21 @@ export default function Studio3DTab() {
             typeof data.fitScore === "number" && Number.isFinite(data.fitScore)
               ? Math.min(100, Math.max(0, Math.round(data.fitScore)))
               : 88,
-          lightingFilter: data.lightingFilter || "Cahaya Alami Seimbang",
+          lightingFilter:
+            typeof data.lightingFilter === "string" &&
+            data.lightingFilter.trim().length > 0
+              ? data.lightingFilter.trim()
+              : "Cahaya Alami Seimbang",
           fabricDrapeNote:
-            data.fabricDrapeNote ||
-            `Jatuh kain ukuran ${bodyProfile.size} proporsional mengikuti postur tubuh.`,
-          stylingVerdict: data.stylingVerdict,
+            typeof data.fabricDrapeNote === "string" &&
+            data.fabricDrapeNote.trim().length > 0
+              ? data.fabricDrapeNote.trim()
+              : `Jatuh kain ukuran ${bodyProfile.size} proporsional mengikuti postur tubuh.`,
+          stylingVerdict:
+            typeof data.stylingVerdict === "string" &&
+            data.stylingVerdict.trim().length > 0
+              ? data.stylingVerdict.trim()
+              : "Perpaduan warna dan siluet pakaian tampak proporsional serta serasi.",
         };
 
         const compositeImageUrl = await renderGeminiCompositeOnCanvas(
@@ -1568,13 +1606,12 @@ export default function Studio3DTab() {
           `Hasil Gemini AI & Audit Stylist untuk Look #${look.peringkat} siap ditampilkan!`
         );
       } catch (err) {
-        const errMsg =
-          err instanceof Error
-            ? err.message
-            : "Terjadi kendala saat menghubungi Gemini AI.";
+        const exactErrMsg =
+          err instanceof Error ? err.message : String(err);
+        setLatestTryOnError(exactErrMsg);
         setTryOnErrorMap((prev) => ({
           ...prev,
-          [cacheKey]: errMsg,
+          [cacheKey]: exactErrMsg,
         }));
       } finally {
         inFlightTryOnKeysRef.current.delete(cacheKey);
@@ -2180,24 +2217,45 @@ export default function Studio3DTab() {
               onFallback2D={() => setViewMode("2d")}
             />
           ) : viewMode === "photo" ? (
-            <FullBodyPhotoStage
-              items={items}
-              cuacaAktif={cuacaAktif}
-              tbCm={tbCm}
-              bbKg={bbKg}
-              recommendedSize={bodyProfile.size}
-              onUpdateBodyProfile={handleUpdateBodyProfile}
-              onApplyLook={handleApplyFullBodyLook}
-              photoSession={photoSession}
-              onPhotoSessionChange={setPhotoSession}
-              geminiTryOnCache={geminiTryOnCache}
-              cardCompareModes={cardCompareModes}
-              onChangeCardCompareMode={handleChangeCardCompareMode}
-              loadingTryOnMap={loadingTryOnMap}
-              tryOnErrorMap={tryOnErrorMap}
-              onRenderGeminiLook={handleRenderGeminiLook}
-              onVectorPreviewsChange={setVectorPreviewsMap}
-            />
+            <div className="space-y-0">
+              {latestTryOnError && (
+                <div className="px-5 pt-4 bg-[#F8FAFC]">
+                  <div
+                    role="alert"
+                    className="rounded-2xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs text-rose-900 flex items-start gap-2.5 shadow-2xs"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="font-bold text-rose-950">
+                        Detail Kendala Gemini API
+                      </p>
+                      <p className="break-words leading-relaxed font-mono text-[11px] text-rose-800">
+                        {latestTryOnError}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <FullBodyPhotoStage
+                items={items}
+                cuacaAktif={cuacaAktif}
+                tbCm={tbCm}
+                bbKg={bbKg}
+                recommendedSize={bodyProfile.size}
+                onUpdateBodyProfile={handleUpdateBodyProfile}
+                onApplyLook={handleApplyFullBodyLook}
+                photoSession={photoSession}
+                onPhotoSessionChange={handlePhotoSessionChange}
+                geminiTryOnCache={geminiTryOnCache}
+                cardCompareModes={cardCompareModes}
+                onChangeCardCompareMode={handleChangeCardCompareMode}
+                loadingTryOnMap={loadingTryOnMap}
+                tryOnErrorMap={tryOnErrorMap}
+                onRenderGeminiLook={handleRenderGeminiLook}
+                onVectorPreviewsChange={setVectorPreviewsMap}
+              />
+            </div>
           ) : (
             /* FALLBACK WAJIB: MODE KOLASE 2D (TRACEABLE GARMENT CARDS) */
             <div className="p-5 sm:p-6 bg-[#F8FAFC] min-h-[460px] flex flex-col justify-between gap-5">

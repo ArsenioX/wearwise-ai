@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI } from "@google/genai";
 
 export interface GeminiTryOnItemPayload {
   category: string;
@@ -31,9 +31,8 @@ export interface GeminiTryOnResponsePayload {
   stylingVerdict: string;
 }
 
-const ALLOWED_MIME_TYPES = new Set([
+const VALID_RASTER_MIME_TYPES = new Set([
   "image/jpeg",
-  "image/jpg",
   "image/png",
   "image/webp",
 ]);
@@ -53,7 +52,7 @@ const PATTERN_DESCRIPTORS: Record<string, string> = {
 };
 
 const SYSTEM_INSTRUCTION =
-  'You are an expert AI fashion stylist and studio lighting analyst. Analyze the user full-body photo, posture, ambient lighting, and the selected outfit items with their TB (height in cm), BB (weight in kg), and recommendedSize. Return ONLY a strict JSON object matching { "fitScore": number, "lightingFilter": string, "fabricDrapeNote": string, "stylingVerdict": string }. Rules: fitScore must be an integer from 0 to 100; lightingFilter, fabricDrapeNote, and stylingVerdict must all be written in natural, concise Indonesian.';
+  'You are an expert AI fashion stylist and studio lighting analyst. Analyze the user full-body photo, posture, ambient lighting, and the selected outfit items with their TB (height in cm), BB (weight in kg), and recommendedSize. Return ONLY a pure JSON object matching { "fitScore": number, "lightingFilter": string, "fabricDrapeNote": string, "stylingVerdict": string } without markdown code fences. Rules: fitScore must be an integer from 0 to 100; lightingFilter, fabricDrapeNote, and stylingVerdict must all be written in natural, concise Indonesian.';
 
 function sanitizeText(input: unknown, maxLen = 80): string {
   if (typeof input !== "string") return "";
@@ -66,15 +65,21 @@ function clampScore(value: unknown, fallback = 88): number {
   return Math.min(100, Math.max(0, Math.round(num)));
 }
 
-function stripJsonFences(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed.startsWith("```")) {
-    return trimmed
-      .replace(/^```(?:json)?\s*/i, "")
-      .replace(/\s*```$/, "")
-      .trim();
+function stripMarkdownCodeFences(raw: string): string {
+  let cleaned = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .replace(/```(?:json)?/gi, "")
+    .replace(/```/g, "")
+    .trim();
+
+  const firstBrace = cleaned.indexOf("{");
+  const lastBrace = cleaned.lastIndexOf("}");
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    cleaned = cleaned.slice(firstBrace, lastBrace + 1);
   }
-  return trimmed;
+  return cleaned;
 }
 
 function formatItemsForPrompt(items: GeminiTryOnItemPayload[]): string {
@@ -99,63 +104,6 @@ function formatItemsForPrompt(items: GeminiTryOnItemPayload[]): string {
     .join("; ");
 }
 
-function mapGeminiErrorToIndonesian(err: unknown): {
-  status: number;
-  message: string;
-} {
-  const rawMessage =
-    err instanceof Error ? err.message : typeof err === "string" ? err : "";
-  const upper = rawMessage.toUpperCase();
-  const statusMatch =
-    typeof (err as { status?: unknown })?.status === "number"
-      ? ((err as { status: number }).status ?? 500)
-      : 500;
-
-  if (
-    statusMatch === 429 ||
-    upper.includes("429") ||
-    upper.includes("RESOURCE_EXHAUSTED") ||
-    upper.includes("QUOTA") ||
-    upper.includes("RATE LIMIT") ||
-    upper.includes("RATE_LIMIT")
-  ) {
-    return {
-      status: 429,
-      message:
-        "Batas permintaan gratis (rate limit) Gemini API sedang tercapai. Silakan tunggu sekitar 30–60 detik lalu coba kembali, atau gunakan pratinjau Overlay Vektor.",
-    };
-  }
-
-  if (
-    statusMatch === 401 ||
-    statusMatch === 403 ||
-    upper.includes("API_KEY_INVALID") ||
-    (upper.includes("INVALID ARGUMENT") && upper.includes("API KEY")) ||
-    upper.includes("PERMISSION_DENIED") ||
-    upper.includes("UNAUTHENTICATED")
-  ) {
-    return {
-      status: 403,
-      message:
-        "Kunci API Gemini (GEMINI_API_KEY) tidak valid atau tidak memiliki izin akses ke model gemini-2.5-flash. Periksa kembali konfigurasi environment variable Anda.",
-    };
-  }
-
-  if (upper.includes("SAFETY") || upper.includes("BLOCKED")) {
-    return {
-      status: 422,
-      message:
-        "Permintaan ditolak oleh filter keamanan konten AI. Gunakan foto berdiri full-body dengan pencahayaan jelas dan pakaian rapi.",
-    };
-  }
-
-  return {
-    status: 500,
-    message:
-      "Gagal memproses analisis & render Gemini AI saat ini. Silakan periksa koneksi internet atau coba beberapa saat lagi.",
-  };
-}
-
 export async function POST(request: Request) {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
@@ -171,24 +119,33 @@ export async function POST(request: Request) {
   let body: GeminiTryOnRequestPayload;
   try {
     body = (await request.json()) as GeminiTryOnRequestPayload;
-  } catch {
+  } catch (parseErr: unknown) {
+    const detail =
+      parseErr instanceof Error ? parseErr.message : "Format JSON tidak valid.";
     return Response.json(
-      { error: "Format permintaan JSON tidak valid." },
+      { error: `Format permintaan JSON tidak valid: ${detail}` },
       { status: 400 }
     );
   }
 
   const rawImageBase64 =
     typeof body.imageBase64 === "string" ? body.imageBase64.trim() : "";
+  const dataUrlMimeMatch = rawImageBase64.match(/^data:([^;,]+);base64,/i);
   const cleanImageBase64 = rawImageBase64.includes(",")
-    ? rawImageBase64.slice(rawImageBase64.indexOf(",") + 1)
+    ? rawImageBase64.slice(rawImageBase64.indexOf(",") + 1).trim()
     : rawImageBase64;
 
-  if (!cleanImageBase64) {
+  const rawMime = sanitizeText(
+    body.mimeType || dataUrlMimeMatch?.[1] || "",
+    40
+  ).toLowerCase();
+  const normalizedMime = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
+
+  if (!cleanImageBase64 || !VALID_RASTER_MIME_TYPES.has(normalizedMime)) {
     return Response.json(
       {
         error:
-          "Data foto pengguna tidak ditemukan. Silakan unggah ulang foto full-body Anda terlebih dahulu.",
+          "Foto asli belum diunggah atau format gambar tidak didukung. Silakan unggah foto asli berformat JPEG, PNG, atau WebP terlebih dahulu sebelum menggunakan Gemini AI.",
       },
       { status: 400 }
     );
@@ -203,13 +160,6 @@ export async function POST(request: Request) {
       { status: 413 }
     );
   }
-
-  const normalizedMime = sanitizeText(body.mimeType, 30).toLowerCase();
-  const mimeType = ALLOWED_MIME_TYPES.has(normalizedMime)
-    ? normalizedMime === "image/jpg"
-      ? "image/jpeg"
-      : normalizedMime
-    : "image/jpeg";
 
   const items = Array.isArray(body.items)
     ? body.items.filter(
@@ -247,7 +197,7 @@ export async function POST(request: Request) {
     ) || "M";
 
   const formattedItems = formatItemsForPrompt(items);
-  const userPrompt = `Evaluate this preprocessed full-body user photo for virtual try-on styling. Selected outfit: ${formattedItems}. Body profile: tb=${tb}cm, bb=${bb}kg, recommendedSize=${recommendedSize}. Provide fitScore, lightingFilter, fabricDrapeNote, and stylingVerdict (with all text values in natural Indonesian).`;
+  const userPrompt = `Evaluate this preprocessed full-body user photo for virtual try-on styling. Selected outfit: ${formattedItems}. Body profile: tb=${tb}cm, bb=${bb}kg, recommendedSize=${recommendedSize}. Return pure JSON: { "fitScore": number, "lightingFilter": string, "fabricDrapeNote": string, "stylingVerdict": string } with all text values in natural Indonesian.`;
 
   try {
     const ai = new GoogleGenAI({ apiKey });
@@ -257,7 +207,7 @@ export async function POST(request: Request) {
       contents: [
         {
           inlineData: {
-            mimeType,
+            mimeType: normalizedMime,
             data: cleanImageBase64,
           },
         },
@@ -268,38 +218,6 @@ export async function POST(request: Request) {
       config: {
         systemInstruction: SYSTEM_INSTRUCTION,
         responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            fitScore: {
-              type: Type.NUMBER,
-              description:
-                "Overall outfit proportion and styling fit score from 0 to 100.",
-            },
-            lightingFilter: {
-              type: Type.STRING,
-              description:
-                "Concise natural Indonesian label describing the ambient lighting in the photo (e.g., Cahaya Hangat Alami, Cahaya Studio Terang, Cahaya Sejuk Ruangan).",
-            },
-            fabricDrapeNote: {
-              type: Type.STRING,
-              description:
-                "Natural Indonesian note describing how the fabric drapes and fits on the user body profile and recommendedSize.",
-            },
-            stylingVerdict: {
-              type: Type.STRING,
-              description:
-                "Natural Indonesian stylist verdict (1-2 sentences) evaluating color harmony, silhouette proportion, and overall impression.",
-            },
-          },
-          required: [
-            "fitScore",
-            "lightingFilter",
-            "fabricDrapeNote",
-            "stylingVerdict",
-          ],
-        },
-        temperature: 0.35,
       },
     });
 
@@ -307,26 +225,30 @@ export async function POST(request: Request) {
       response.candidates?.[0]?.content?.parts
         ?.map((part) => (typeof part.text === "string" ? part.text : ""))
         .join("") ?? "";
-    const rawText = stripJsonFences(response.text ?? fallbackPartText);
+    const cleanedJsonText = stripMarkdownCodeFences(
+      response.text ?? fallbackPartText
+    );
 
-    if (!rawText) {
+    if (!cleanedJsonText) {
       const finishReason = response.candidates?.[0]?.finishReason;
-      const safetyNote =
-        finishReason && String(finishReason).toUpperCase().includes("SAFETY")
-          ? "Permintaan ditolak oleh filter keamanan konten AI. Gunakan foto berdiri full-body dengan pencahayaan jelas dan pakaian sopan."
-          : "Gemini AI belum mengembalikan hasil analisis untuk foto ini. Silakan coba kembali.";
-
-      return Response.json({ error: safetyNote }, { status: 422 });
+      const reasonDetail = finishReason ? ` (finishReason: ${finishReason})` : "";
+      return Response.json(
+        {
+          error: `Gemini AI tidak mengembalikan teks JSON untuk foto ini${reasonDetail}. Pastikan Anda mengunggah foto berdiri yang jelas.`,
+        },
+        { status: 422 }
+      );
     }
 
     let parsed: Partial<GeminiTryOnResponsePayload>;
     try {
-      parsed = JSON.parse(rawText) as Partial<GeminiTryOnResponsePayload>;
-    } catch {
+      parsed = JSON.parse(cleanedJsonText) as Partial<GeminiTryOnResponsePayload>;
+    } catch (jsonErr: unknown) {
+      const parseMsg =
+        jsonErr instanceof Error ? jsonErr.message : String(jsonErr);
       return Response.json(
         {
-          error:
-            "Respons analisis dari Gemini AI tidak dapat dibaca. Silakan ulangi proses render sekali lagi.",
+          error: `Gagal mengurai respons JSON Gemini AI: ${parseMsg}`,
         },
         { status: 502 }
       );
@@ -345,8 +267,19 @@ export async function POST(request: Request) {
     };
 
     return Response.json(result, { status: 200 });
-  } catch (err) {
-    const mapped = mapGeminiErrorToIndonesian(err);
-    return Response.json({ error: mapped.message }, { status: mapped.status });
+  } catch (error: unknown) {
+    const rawStatus = (error as { status?: unknown })?.status;
+    const status =
+      typeof rawStatus === "number" && rawStatus >= 400 && rawStatus < 600
+        ? rawStatus
+        : 500;
+    const errorMessage =
+      error instanceof Error && error.message.trim().length > 0
+        ? error.message
+        : typeof error === "string" && error.trim().length > 0
+          ? error
+          : "Unknown error from Gemini API";
+
+    return Response.json({ error: errorMessage }, { status });
   }
 }

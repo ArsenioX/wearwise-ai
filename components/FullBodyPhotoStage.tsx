@@ -1100,7 +1100,9 @@ export default function FullBodyPhotoStage({
                         className="rounded-xl bg-rose-50 border border-rose-200 px-2.5 py-2 text-[11px] text-rose-800 leading-snug flex items-start gap-1.5"
                       >
                         <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
-                        <span>{cardError}</span>
+                        <span className="min-w-0 break-words font-medium">
+                          {cardError}
+                        </span>
                       </div>
                     )}
 
