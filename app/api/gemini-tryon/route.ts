@@ -2,7 +2,7 @@ import { deflateSync } from "node:zlib";
 import { GoogleGenAI } from "@google/genai";
 import { Client, handle_file } from "@gradio/client";
 
-// Vercel Hobby maximum serverless execution limit (prevents default 10s timeout during HF GPU inference).
+// Vercel Hobby maximum serverless execution limit (prevents 10s timeout during Hugging Face GPU VTON inference).
 export const maxDuration = 60;
 
 export interface GeminiTryOnItemPayload {
@@ -19,17 +19,26 @@ export interface GeminiTryOnBodyProfilePayload {
   recommendedSize?: string;
 }
 
+export interface TryOnPoseLandmarkPayload {
+  x: number;
+  y: number;
+  z?: number;
+  visibility?: number;
+}
+
 export interface GeminiTryOnRequestPayload {
   imageBase64?: string;
   mimeType?: string;
-  /** Clean garment reference image (flat-lay / product photo) as data URL or raw base64. */
+  /** Clean white-background full-outfit flat-lay collage (Upper: Outer/Top, Lower: Pants/Bottom). */
   garmentImageBase64?: string;
   garmentMimeType?: string;
-  /** Indicates the client already rendered a multi-layer (Outer over Top + Bottom) studio flat-lay. */
-  garmentIsMultiLayer?: boolean;
-  /** Short English garment description for the VTON diffusion prompt. */
+  /** Confirms client rendered the combined Upper (Outer/Top) + Lower (Pants) studio collage. */
+  garmentIsFullOutfitCollage?: boolean;
+  /** Rich English outfit description for VTON models that accept text conditioning. */
   garmentDescription?: string;
   items?: GeminiTryOnItemPayload[];
+  /** Normalized 33 MediaPipe PoseLandmarker points for perspective-aligned Shoes & Eyewear integration. */
+  poseLandmarks?: TryOnPoseLandmarkPayload[] | null;
   bodyProfile?: GeminiTryOnBodyProfilePayload;
   tb?: number;
   bb?: number;
@@ -44,20 +53,50 @@ export interface GeminiStylingAnalysis {
   stylingVerdict: string;
 }
 
-export type VirtualTryOnSource =
-  | "idm-vton"
-  | "kolors-vton"
-  | "oot-diffusion"
-  | "canvas-fallback";
+export type VirtualTryOnSource = "cat-vton" | "kolors-vton" | "oot-diffusion";
+
+export interface EyewearOverlayPlacement {
+  style: "sunglasses" | "glasses";
+  hex: string;
+  name: string;
+  centerXNorm: number;
+  centerYNorm: number;
+  eyeSpanNorm: number;
+  rollRad: number;
+  leftTempleNorm: { x: number; y: number } | null;
+  rightTempleNorm: { x: number; y: number } | null;
+}
+
+export interface SingleFootOverlayPlacement {
+  ankleNorm: { x: number; y: number };
+  heelNorm: { x: number; y: number };
+  toeNorm: { x: number; y: number };
+  shinLengthNorm: number;
+  footAngleRad: number;
+}
+
+export interface FootwearOverlayPlacement {
+  style: "sneakers" | "slides" | "clogs" | "loafers";
+  hex: string;
+  name: string;
+  leftFoot: SingleFootOverlayPlacement | null;
+  rightFoot: SingleFootOverlayPlacement | null;
+}
+
+export interface HeadToToeOverlaySpec {
+  ambientShadowAlpha: number;
+  eyewear: EyewearOverlayPlacement | null;
+  footwear: FootwearOverlayPlacement | null;
+}
 
 export interface GeminiTryOnResponsePayload extends GeminiStylingAnalysis {
-  /** Photorealistic try-on image (data URL, or remote URL if inlining failed). `null` → use local canvas composite. */
-  generatedImageUrl: string | null;
+  /** Photorealistic full-body try-on image returned by Hugging Face VTON (inlined as data URL). */
+  generatedImageUrl: string;
   tryOnSource: VirtualTryOnSource;
-  /** `true` when external Hugging Face GPU spaces were busy/unavailable and enhanced canvas composite fallback is used. */
-  isFallback: boolean;
-  /** Friendly Indonesian status note about how the image was produced. */
+  /** Friendly Indonesian status note about which full-body VTON model produced the photo. */
   tryOnStatusNote: string;
+  /** Calibrated perspective transforms for MediaPipe-aligned Eyewear & Footwear blending. */
+  overlaySpec: HeadToToeOverlaySpec;
 }
 
 const VALID_RASTER_MIME_TYPES = new Set([
@@ -68,7 +107,7 @@ const VALID_RASTER_MIME_TYPES = new Set([
 
 const CATEGORY_DESCRIPTORS: Record<string, string> = {
   Atasan: "Top (Atasan)",
-  Bawahan: "Bottom (Bawahan)",
+  Bawahan: "Bottom/Pants (Bawahan)",
   Outer: "Outerwear Layer (Outer)",
   "Alas Kaki": "Footwear (Alas Kaki)",
   Aksesoris: "Accessory (Aksesoris)",
@@ -81,25 +120,25 @@ const PATTERN_DESCRIPTORS: Record<string, string> = {
 };
 
 const SYSTEM_INSTRUCTION =
-  'You are an expert AI fashion stylist and studio lighting analyst. Analyze the user full-body photo, posture, ambient lighting, and the selected outfit items (including layered outerwear over inner top and bottom trousers) with their TB (height in cm), BB (weight in kg), and recommendedSize. Return ONLY a pure JSON object matching { "fitScore": number, "lightingFilter": string, "fabricDrapeNote": string, "stylingVerdict": string } without markdown code fences. Rules: fitScore must be an integer from 0 to 100; lightingFilter, fabricDrapeNote, and stylingVerdict must all be written in natural, concise Indonesian.';
+  'You are an expert AI fashion stylist and studio lighting analyst. Analyze the user full-body photo, posture, ambient lighting, and the complete head-to-toe outfit (top, outerwear, pants/trousers, footwear, and eyewear/accessories) with their TB (height in cm), BB (weight in kg), and recommendedSize. Return ONLY a pure JSON object matching { "fitScore": number, "lightingFilter": string, "fabricDrapeNote": string, "stylingVerdict": string } without markdown code fences. Rules: fitScore must be an integer from 0 to 100; lightingFilter, fabricDrapeNote, and stylingVerdict must all be written in natural, concise Indonesian.';
 
-const HF_PRIMARY_SPACE = "yisol/IDM-VTON";
+const HF_CATVTON_SPACE = "zhengchong/CatVTON";
 const HF_KOLORS_SPACE = "Kwai-Kolors/Kolors-Virtual-Try-On";
 const HF_OOTD_SPACE = "levihsu/OOTDiffusion";
 
-// Bounded safely inside `maxDuration = 60` so the function always responds cleanly before Vercel cutoff.
+// Safely bounded within Vercel Hobby `maxDuration = 60` seconds.
 const GEMINI_TIMEOUT_MS = 22_000;
-const HF_PRIMARY_TIMEOUT_MS = 34_000;
-const HF_KOLORS_TIMEOUT_MS = 22_000;
-const HF_OOTD_TIMEOUT_MS = 20_000;
-const HF_TOTAL_BUDGET_MS = 48_000;
+const HF_CATVTON_TIMEOUT_MS = 38_000;
+const HF_KOLORS_TIMEOUT_MS = 26_000;
+const HF_OOTD_TIMEOUT_MS = 24_000;
+const HF_TOTAL_BUDGET_MS = 50_000;
 
 function sanitizeText(input: unknown, maxLen = 80): string {
   if (typeof input !== "string") return "";
   return input.replace(/[\r\n\t]+/g, " ").trim().slice(0, maxLen);
 }
 
-function clampScore(value: unknown, fallback = 88): number {
+function clampScore(value: unknown, fallback = 90): number {
   const num = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(num)) return fallback;
   return Math.min(100, Math.max(0, Math.round(num)));
@@ -109,11 +148,10 @@ function clampByte(value: number): number {
   return Math.min(255, Math.max(0, Math.round(value)));
 }
 
-function parseHexRgb(hex: string | undefined, fallback = "#64748B"): {
-  r: number;
-  g: number;
-  b: number;
-} {
+function parseHexRgb(
+  hex: string | undefined,
+  fallback = "#64748B"
+): { r: number; g: number; b: number } {
   const clean = (hex || fallback).replace("#", "").trim();
   if (clean.length === 3) {
     const r = parseInt(clean[0] + clean[0], 16);
@@ -178,7 +216,7 @@ function formatItemsForPrompt(items: GeminiTryOnItemPayload[]): string {
 }
 
 // ---------------------------------------------------------------------------
-// Multi-layer garment inspection, English VTON prompt & studio flat-lay PNG
+// Outfit inspection, full-outfit studio collage PNG, and Shoes/Glasses specs
 // ---------------------------------------------------------------------------
 
 interface CategorizedOutfitItems {
@@ -186,6 +224,7 @@ interface CategorizedOutfitItems {
   outer: GeminiTryOnItemPayload | null;
   bottom: GeminiTryOnItemPayload | null;
   footwear: GeminiTryOnItemPayload | null;
+  accessory: GeminiTryOnItemPayload | null;
 }
 
 function inspectOutfitLayers(
@@ -195,6 +234,7 @@ function inspectOutfitLayers(
   let outer: GeminiTryOnItemPayload | null = null;
   let bottom: GeminiTryOnItemPayload | null = null;
   let footwear: GeminiTryOnItemPayload | null = null;
+  let accessory: GeminiTryOnItemPayload | null = null;
 
   for (const item of items) {
     const cat = sanitizeText(item.category, 30).toLowerCase();
@@ -209,10 +249,15 @@ function inspectOutfitLayers(
       (cat === "alas kaki" || cat.includes("footwear") || cat.includes("shoe"))
     ) {
       footwear = item;
+    } else if (
+      !accessory &&
+      (cat === "aksesoris" || cat.includes("accessor"))
+    ) {
+      accessory = item;
     }
   }
 
-  return { top, outer, bottom, footwear };
+  return { top, outer, bottom, footwear, accessory };
 }
 
 function describeColorInEnglish(
@@ -238,7 +283,6 @@ function describeColorInEnglish(
   if (c.includes("cokelat") || c.includes("coklat") || c.includes("espresso"))
     return "brown";
   if (c.includes("terracotta") || c.includes("bata")) return "terracotta";
-  if (c.includes("merah") || c.includes("maroon")) return "burgundy";
 
   const { r, g, b } = parseHexRgb(hexRaw);
   const lum = 0.299 * r + 0.587 * g + 0.114 * b;
@@ -249,152 +293,233 @@ function describeColorInEnglish(
   }
   if (b > r + 35 && b > g + 20) return lum < 85 ? "navy" : "dark blue";
   if (r > b + 28 && g > b + 18) return lum > 185 ? "cream" : "brown";
-  if (g > r + 15 && g > b + 15) return "olive green";
   return "neutral";
 }
 
-function describePatternPrefix(patternRaw: string | undefined): string {
-  const p = sanitizeText(patternRaw, 30).toLowerCase();
-  if (p.includes("garis") || p.includes("strip")) return "striped ";
-  if (p.includes("kotak") || p.includes("plaid") || p.includes("check"))
-    return "plaid ";
-  return "";
-}
-
-function describeOuterItemEn(item: GeminiTryOnItemPayload): string {
-  const lower = sanitizeText(item.name, 80).toLowerCase();
-  const color = describeColorInEnglish(item.color, item.hex);
-  const pat = describePatternPrefix(item.pattern);
-
-  if (lower.includes("blazer")) {
-    const casualPrefix = lower.includes("kasual") ? "casual " : "tailored ";
-    return `${casualPrefix}${pat}${color} blazer`;
-  }
-  if (lower.includes("bomber")) {
-    return `${pat}${color} bomber jacket`;
-  }
-  if (lower.includes("hoodie")) {
-    return `${pat}${color} fleece zip hoodie jacket`;
-  }
-  if (lower.includes("kardigan") || lower.includes("cardigan")) {
-    return `${pat}${color} knit cardigan`;
-  }
-  if (lower.includes("denim") || lower.includes("jeans")) {
-    return `${pat}${color} denim jacket`;
-  }
-  if (lower.includes("parka") || lower.includes("windbreaker")) {
-    return `${pat}${color} windbreaker jacket`;
-  }
-  return `${pat}${color} casual jacket`;
-}
-
-function describeTopItemEn(item: GeminiTryOnItemPayload): string {
-  const lower = sanitizeText(item.name, 80).toLowerCase();
-  const color = describeColorInEnglish(item.color, item.hex);
-  const pat = describePatternPrefix(item.pattern);
-
-  if (lower.includes("oxford")) {
-    return `${pat}${color} oxford shirt`;
-  }
-  if (lower.includes("flanel") || lower.includes("flannel")) {
-    return `${pat}${color} flannel shirt`;
-  }
-  if (lower.includes("kemeja") || lower.includes("shirt")) {
-    return `${pat}${color} button-down shirt`;
-  }
-  if (lower.includes("polo")) {
-    return `${pat}${color} polo shirt`;
-  }
-  if (
-    lower.includes("kaos") ||
-    lower.includes("t-shirt") ||
-    lower.includes("tee")
-  ) {
-    const fit = lower.includes("oversized") ? "oversized " : "crewneck ";
-    return `${pat}${color} ${fit}t-shirt`;
-  }
-  return `${pat}${color} casual shirt`;
-}
-
-function describeBottomItemEn(item: GeminiTryOnItemPayload): string {
-  const lower = sanitizeText(item.name, 80).toLowerCase();
-  const color = describeColorInEnglish(item.color, item.hex);
-  const pat = describePatternPrefix(item.pattern);
-
-  if (lower.includes("jeans") || lower.includes("denim")) {
-    return `${pat}${color} jeans`;
-  }
-  if (lower.includes("chino")) {
-    return `${pat}${color} chino pants`;
-  }
-  if (lower.includes("bahan") || lower.includes("formal")) {
-    return `${pat}${color} tailored trousers`;
-  }
-  if (lower.includes("pendek") || lower.includes("short")) {
-    return `${pat}${color} casual shorts`;
-  }
-  if (lower.includes("kargo") || lower.includes("cargo")) {
-    return `${pat}${color} cargo pants`;
-  }
-  if (lower.includes("rok") || lower.includes("skirt")) {
-    return `${pat}${color} skirt`;
-  }
-  return `${pat}${color} pants`;
-}
-
-function describeFootwearItemEn(item: GeminiTryOnItemPayload): string {
-  const lower = sanitizeText(item.name, 80).toLowerCase();
-  const color = describeColorInEnglish(item.color, item.hex);
-  if (lower.includes("sneaker") || lower.includes("sepatu")) {
-    return `${color} sneakers`;
-  }
-  if (lower.includes("sandal") || lower.includes("slide")) {
-    return `${color} slide sandals`;
-  }
-  if (lower.includes("crocs") || lower.includes("clog")) {
-    return `${color} clogs`;
-  }
-  return `${color} shoes`;
-}
-
-/**
- * Builds a rich English VTON garment prompt explicitly detailing outer jacket/blazer,
- * inner shirt, and pants color/fit (e.g., "casual grey blazer layered open over a white oxford shirt and dark blue jeans").
- */
-function buildMultiLayerGarmentDescription(
+function buildFullOutfitDescription(
   items: GeminiTryOnItemPayload[],
   fallbackDescription?: string
 ): string {
-  const { top, outer, bottom, footwear } = inspectOutfitLayers(items);
+  const { top, outer, bottom } = inspectOutfitLayers(items);
+  const pat = (raw?: string) => {
+    const p = sanitizeText(raw, 30).toLowerCase();
+    if (p.includes("garis")) return "striped ";
+    if (p.includes("kotak")) return "plaid ";
+    return "";
+  };
 
-  const outerDesc = outer ? describeOuterItemEn(outer) : "";
-  const topDesc = top ? describeTopItemEn(top) : "";
-  const bottomDesc = bottom ? describeBottomItemEn(bottom) : "";
-  const shoeDesc = footwear ? describeFootwearItemEn(footwear) : "";
+  const outerPart = outer
+    ? (() => {
+        const lower = outer.name.toLowerCase();
+        const c = describeColorInEnglish(outer.color, outer.hex);
+        if (lower.includes("blazer")) return `casual ${pat(outer.pattern)}${c} blazer`;
+        if (lower.includes("bomber")) return `${pat(outer.pattern)}${c} bomber jacket`;
+        if (lower.includes("hoodie")) return `${pat(outer.pattern)}${c} fleece zip hoodie`;
+        return `${pat(outer.pattern)}${c} jacket`;
+      })()
+    : "";
 
-  let description = "";
-  if (outerDesc && topDesc && bottomDesc) {
-    description = `${outerDesc} layered open over a ${topDesc} and ${bottomDesc}`;
-  } else if (outerDesc && topDesc) {
-    description = `${outerDesc} layered open over a ${topDesc}`;
-  } else if (topDesc && bottomDesc) {
-    description = `${topDesc} worn with ${bottomDesc}`;
-  } else if (outerDesc && bottomDesc) {
-    description = `${outerDesc} worn with ${bottomDesc}`;
+  const topPart = top
+    ? (() => {
+        const lower = top.name.toLowerCase();
+        const c = describeColorInEnglish(top.color, top.hex);
+        if (lower.includes("oxford")) return `${pat(top.pattern)}${c} oxford shirt`;
+        if (lower.includes("kemeja")) return `${pat(top.pattern)}${c} button-down shirt`;
+        if (lower.includes("kaos") || lower.includes("t-shirt"))
+          return `${pat(top.pattern)}${c} ${lower.includes("oversized") ? "oversized " : ""}t-shirt`;
+        return `${pat(top.pattern)}${c} shirt`;
+      })()
+    : "";
+
+  const bottomPart = bottom
+    ? (() => {
+        const lower = bottom.name.toLowerCase();
+        const c = describeColorInEnglish(bottom.color, bottom.hex);
+        if (lower.includes("jeans") || lower.includes("denim"))
+          return `${pat(bottom.pattern)}${c} jeans`;
+        if (lower.includes("chino")) return `${pat(bottom.pattern)}${c} chino pants`;
+        if (lower.includes("bahan")) return `${pat(bottom.pattern)}${c} tailored trousers`;
+        return `${pat(bottom.pattern)}${c} pants`;
+      })()
+    : "";
+
+  let desc = "";
+  if (outerPart && topPart && bottomPart) {
+    desc = `${outerPart} layered open over a ${topPart} paired with ${bottomPart}`;
+  } else if (topPart && bottomPart) {
+    desc = `${topPart} paired with ${bottomPart}`;
+  } else if (outerPart && bottomPart) {
+    desc = `${outerPart} paired with ${bottomPart}`;
   } else {
-    description = topDesc || outerDesc || bottomDesc || "";
+    desc = topPart || outerPart || bottomPart || "";
   }
 
-  if (shoeDesc && description && description.length < 155) {
-    description = `${description}, finished with ${shoeDesc}`;
-  }
-
-  const cleaned = description.replace(/\s+/g, " ").trim().slice(0, 200);
-  if (cleaned) return cleaned;
-  return sanitizeText(fallbackDescription, 180) || "smart casual layered outfit";
+  return (
+    desc.replace(/\s+/g, " ").trim().slice(0, 190) ||
+    sanitizeText(fallbackDescription, 180) ||
+    "complete smart casual outfit"
+  );
 }
 
-// Pure Node.js CRC32 lookup table for valid PNG chunk encoding without external native bindings.
+/**
+ * Computes perspective-aligned placement vectors for Eyewear (using MediaPipe eye & ear landmarks)
+ * and Footwear (using MediaPipe knee, ankle, heel & foot-index landmarks) + ambient shadow intensity.
+ */
+function computeHeadToToeOverlaySpec(
+  items: GeminiTryOnItemPayload[],
+  rawLandmarks: TryOnPoseLandmarkPayload[] | null | undefined,
+  lightingFilter: string
+): HeadToToeOverlaySpec {
+  const lf = lightingFilter.toLowerCase();
+  const ambientShadowAlpha =
+    lf.includes("terang") || lf.includes("cerah") || lf.includes("siang")
+      ? 0.36
+      : lf.includes("redup") || lf.includes("lembut")
+        ? 0.24
+        : 0.3;
+
+  const { footwear, accessory } = inspectOutfitLayers(items);
+  const lms = Array.isArray(rawLandmarks) && rawLandmarks.length >= 29 ? rawLandmarks : null;
+
+  const validLm = (idx: number, minVis = 0.32): TryOnPoseLandmarkPayload | null => {
+    const pt = lms?.[idx];
+    if (!pt) return null;
+    if ((pt.visibility ?? 1) < minVis) return null;
+    if (pt.x < -0.05 || pt.x > 1.05 || pt.y < -0.05 || pt.y > 1.05) return null;
+    return pt;
+  };
+
+  // 1. Eyewear (Sunglasses / Glasses) anchored to MediaPipe eye landmarks (2 & 5) + ears (7 & 8)
+  let eyewearSpec: EyewearOverlayPlacement | null = null;
+  if (accessory) {
+    const lowerAcc = accessory.name.toLowerCase();
+    const isEyewear =
+      lowerAcc.includes("kacamata") ||
+      lowerAcc.includes("glasses") ||
+      lowerAcc.includes("sunglass") ||
+      lowerAcc.includes("eyewear");
+
+    const eyeA = validLm(2, 0.35);
+    const eyeB = validLm(5, 0.35);
+
+    if (isEyewear && eyeA && eyeB) {
+      // Sort by horizontal image coordinate (`x`) so roll angle is always upright (-45°..+45°)
+      const leftScreenEye = eyeA.x <= eyeB.x ? eyeA : eyeB;
+      const rightScreenEye = eyeA.x <= eyeB.x ? eyeB : eyeA;
+      const dx = rightScreenEye.x - leftScreenEye.x;
+      const dy = rightScreenEye.y - leftScreenEye.y;
+      const eyeSpanNorm = Math.hypot(dx, dy);
+
+      if (eyeSpanNorm >= 0.014 && eyeSpanNorm <= 0.22) {
+        const rawRoll = Math.atan2(dy, dx);
+        const rollRad = Math.max(-0.55, Math.min(0.55, rawRoll));
+        const nose = validLm(0, 0.3);
+        const earA = validLm(7, 0.25);
+        const earB = validLm(8, 0.25);
+        const leftEar =
+          earA && earB ? (earA.x <= earB.x ? earA : earB) : earA ?? earB;
+        const rightEar =
+          earA && earB ? (earA.x <= earB.x ? earB : earA) : null;
+
+        const midX = (leftScreenEye.x + rightScreenEye.x) / 2;
+        const midY = (leftScreenEye.y + rightScreenEye.y) / 2;
+
+        eyewearSpec = {
+          style:
+            lowerAcc.includes("hitam") ||
+            lowerAcc.includes("uv") ||
+            lowerAcc.includes("sun")
+              ? "sunglasses"
+              : "glasses",
+          hex: sanitizeText(accessory.hex, 16) || "#0F172A",
+          name: sanitizeText(accessory.name, 80),
+          centerXNorm: nose ? midX * 0.82 + nose.x * 0.18 : midX,
+          centerYNorm: midY + eyeSpanNorm * 0.08,
+          eyeSpanNorm,
+          rollRad,
+          leftTempleNorm: leftEar ? { x: leftEar.x, y: leftEar.y } : null,
+          rightTempleNorm: rightEar ? { x: rightEar.x, y: rightEar.y } : null,
+        };
+      }
+    }
+  }
+
+  // 2. Footwear (Sneakers / Slides / Clogs) anchored to MediaPipe knee (25,26), ankle (27,28), heel (29,30) & toe (31,32)
+  let footwearSpec: FootwearOverlayPlacement | null = null;
+  if (footwear) {
+    const lowerShoe = footwear.name.toLowerCase();
+    const style: FootwearOverlayPlacement["style"] =
+      lowerShoe.includes("sandal") || lowerShoe.includes("slide")
+        ? "slides"
+        : lowerShoe.includes("crocs") || lowerShoe.includes("clog")
+          ? "clogs"
+          : lowerShoe.includes("pantofel") || lowerShoe.includes("loafer")
+            ? "loafers"
+            : "sneakers";
+
+    const buildSingleFoot = (
+      kneeIdx: number,
+      ankleIdx: number,
+      heelIdx: number,
+      toeIdx: number,
+      defaultOutwardSign: number
+    ): SingleFootOverlayPlacement | null => {
+      const ankle = validLm(ankleIdx, 0.34);
+      // Ensure ankles are genuinely in the lower half of a full-body photo (never draw shoes on cropped portraits)
+      if (!ankle || ankle.y < 0.54 || ankle.y > 0.985) return null;
+
+      const knee = validLm(kneeIdx, 0.25);
+      const shinLengthNorm = knee
+        ? Math.max(0.08, Math.hypot(ankle.x - knee.x, ankle.y - knee.y))
+        : 0.18;
+
+      const heel = validLm(heelIdx, 0.22) ?? {
+        x: ankle.x - defaultOutwardSign * shinLengthNorm * 0.05,
+        y: Math.min(0.99, ankle.y + shinLengthNorm * 0.12),
+      };
+      const toe = validLm(toeIdx, 0.22) ?? {
+        x: ankle.x + defaultOutwardSign * shinLengthNorm * 0.14,
+        y: Math.min(0.995, ankle.y + shinLengthNorm * 0.2),
+      };
+
+      const footAngleRad = Math.atan2(toe.y - heel.y, toe.x - heel.x);
+
+      return {
+        ankleNorm: { x: ankle.x, y: ankle.y },
+        heelNorm: { x: heel.x, y: heel.y },
+        toeNorm: { x: toe.x, y: toe.y },
+        shinLengthNorm,
+        footAngleRad,
+      };
+    };
+
+    const ank27 = validLm(27, 0.34);
+    const ank28 = validLm(28, 0.34);
+    const sign27 = ank27 && ank28 ? (ank27.x <= ank28.x ? -1 : 1) : -1;
+    const sign28 = -sign27;
+
+    const leftFoot = buildSingleFoot(25, 27, 29, 31, sign27);
+    const rightFoot = buildSingleFoot(26, 28, 30, 32, sign28);
+
+    if (leftFoot || rightFoot) {
+      footwearSpec = {
+        style,
+        hex: sanitizeText(footwear.hex, 16) || "#F8FAFC",
+        name: sanitizeText(footwear.name, 80),
+        leftFoot,
+        rightFoot,
+      };
+    }
+  }
+
+  return {
+    ambientShadowAlpha,
+    eyewear: eyewearSpec,
+    footwear: footwearSpec,
+  };
+}
+
+// Pure Node.js PNG encoder for server-side Full-Outfit Collage (Upper: Outer/Top, Lower: Pants)
 const PNG_CRC_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let n = 0; n < 256; n += 1) {
@@ -439,7 +564,7 @@ function encodeRgbBufferToPng(
   const rawScanlines = Buffer.alloc((stride + 1) * height);
   for (let y = 0; y < height; y += 1) {
     const rowStart = y * (stride + 1);
-    rawScanlines[rowStart] = 0; // Filter type 0 (None)
+    rawScanlines[rowStart] = 0;
     const srcOffset = y * stride;
     rawScanlines.set(
       rgbPixels.subarray(srcOffset, srcOffset + stride),
@@ -453,8 +578,8 @@ function encodeRgbBufferToPng(
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // 8-bit depth
-  ihdr[9] = 2; // Truecolor RGB
+  ihdr[8] = 8;
+  ihdr[9] = 2;
   ihdr[10] = 0;
   ihdr[11] = 0;
   ihdr[12] = 0;
@@ -487,50 +612,6 @@ function pointInPolygon(px: number, py: number, poly: Point2[]): boolean {
   return inside;
 }
 
-function sampleFabricPixel(
-  x: number,
-  y: number,
-  minX: number,
-  maxX: number,
-  rgb: { r: number; g: number; b: number },
-  pattern: string | undefined
-): { r: number; g: number; b: number } {
-  const light = isLightRgb(rgb);
-  const pat = sanitizeText(pattern, 30);
-  let r = rgb.r;
-  let g = rgb.g;
-  let b = rgb.b;
-
-  if (pat === "Garis") {
-    const mod = x % 24;
-    if (mod >= 4 && mod < 9) {
-      const k = light ? 0.72 : 1.42;
-      r = clampByte(r * k);
-      g = clampByte(g * k);
-      b = clampByte(b * k);
-    }
-  } else if (pat === "Kotak-kotak") {
-    const xm = x % 32;
-    const ym = y % 32;
-    if ((xm >= 6 && xm < 11) || (ym >= 6 && ym < 11)) {
-      const k = light ? 0.7 : 1.45;
-      r = clampByte(r * k);
-      g = clampByte(g * k);
-      b = clampByte(b * k);
-    }
-  }
-
-  // Subtle studio cylindrical shading across garment width
-  const u = Math.max(0, Math.min(1, (x - minX) / Math.max(1, maxX - minX)));
-  const shade = 1 - 0.12 * Math.pow(Math.abs(u - 0.44) * 2, 1.5) + (u > 0.25 && u < 0.55 ? 0.03 : 0);
-
-  return {
-    r: clampByte(r * shade),
-    g: clampByte(g * shade),
-    b: clampByte(b * shade),
-  };
-}
-
 function fillGarmentPolygon(
   pixels: Uint8Array,
   width: number,
@@ -551,14 +632,17 @@ function fillGarmentPolygon(
     if (pt.y > maxY) maxY = Math.min(height - 1, Math.ceil(pt.y));
   }
 
+  const light = isLightRgb(rgb);
+  const pat = sanitizeText(pattern, 30);
+
   for (let y = minY; y <= maxY; y += 1) {
     for (let x = minX; x <= maxX; x += 1) {
       if (!pointInPolygon(x + 0.5, y + 0.5, poly)) continue;
       const onBorder =
         !pointInPolygon(x - 1.5, y + 0.5, poly) ||
-        !pointInPolygon(x + 2.5, y + 0.5, poly) ||
+        !pointInPolygon(x + 1.5, y + 0.5, poly) ||
         !pointInPolygon(x + 0.5, y - 1.5, poly) ||
-        !pointInPolygon(x + 0.5, y + 2.5, poly);
+        !pointInPolygon(x + 0.5, y + 1.5, poly);
 
       const idx = (y * width + x) * 3;
       if (onBorder) {
@@ -566,41 +650,62 @@ function fillGarmentPolygon(
         pixels[idx + 1] = clampByte(rgb.g * outlineScale);
         pixels[idx + 2] = clampByte(rgb.b * outlineScale);
       } else {
-        const col = sampleFabricPixel(x, y, minX, maxX, rgb, pattern);
-        pixels[idx] = col.r;
-        pixels[idx + 1] = col.g;
-        pixels[idx + 2] = col.b;
+        let r = rgb.r;
+        let g = rgb.g;
+        let b = rgb.b;
+        if (pat === "Garis" && x % 22 >= 4 && x % 22 < 8) {
+          const k = light ? 0.74 : 1.4;
+          r = clampByte(r * k);
+          g = clampByte(g * k);
+          b = clampByte(b * k);
+        } else if (
+          pat === "Kotak-kotak" &&
+          ((x % 28 >= 5 && x % 28 < 9) || (y % 28 >= 5 && y % 28 < 9))
+        ) {
+          const k = light ? 0.7 : 1.44;
+          r = clampByte(r * k);
+          g = clampByte(g * k);
+          b = clampByte(b * k);
+        }
+        const u = Math.max(0, Math.min(1, (x - minX) / Math.max(1, maxX - minX)));
+        const shade = 1 - 0.11 * Math.pow(Math.abs(u - 0.45) * 2, 1.5);
+        pixels[idx] = clampByte(r * shade);
+        pixels[idx + 1] = clampByte(g * shade);
+        pixels[idx + 2] = clampByte(b * shade);
       }
     }
   }
 }
 
 /**
- * Server-side studio white-background (768x1024) multi-layer flat-lay PNG generator.
- * When an Outer (Blazer Kasual, Jaket Bomber, Hoodie Fleece) is present, renders the Outer
- * layered visibly open over the inner Top with coordinated Bottom trousers below.
+ * Generates a clean white-background (768x1024) Full-Outfit Studio Collage PNG:
+ * - Upper Half (y = 58..504): Outer/Top (with Outer visibly layered open over Top when present)
+ * - Lower Half (y = 508..966): Full-length Pants/Trousers/Jeans/Shorts
+ * Designed specifically for `zhengchong/CatVTON` (`cloth_type: "overall"`).
  */
-function generateServerLayeredFlatLayPng(
+function generateServerFullOutfitCollagePng(
   items: GeminiTryOnItemPayload[]
 ): Buffer {
   const width = 768;
   const height = 1024;
   const pixels = new Uint8Array(width * height * 3);
-  pixels.fill(255); // Clean #FFFFFF studio background
+  pixels.fill(255); // Pure #FFFFFF studio background
 
-  const { top, outer, bottom, footwear } = inspectOutfitLayers(items);
+  const { top, outer, bottom } = inspectOutfitLayers(items);
 
-  // 1. Coordinated Bottom (Bawahan) neatly styled below the upper hem (y = 748..948)
+  // LOWER HALF (y = 508..966): Full-length Pants / Bottom
   if (bottom) {
     const botRgb = parseHexRgb(bottom.hex, "#1D4ED8");
+    const isShorts = bottom.name.toLowerCase().includes("pendek");
+    const hemY = isShorts ? 742 : 964;
     const bottomPoly: Point2[] = [
-      { x: 242, y: 742 },
-      { x: 526, y: 742 },
-      { x: 544, y: 946 },
-      { x: 404, y: 946 },
-      { x: 384, y: 815 },
-      { x: 364, y: 946 },
-      { x: 224, y: 946 },
+      { x: 252, y: 508 },
+      { x: 516, y: 508 },
+      { x: 540, y: hemY },
+      { x: 410, y: hemY },
+      { x: 384, y: 632 },
+      { x: 358, y: hemY },
+      { x: 228, y: hemY },
     ];
     fillGarmentPolygon(
       pixels,
@@ -613,71 +718,53 @@ function generateServerLayeredFlatLayPng(
     );
   }
 
-  // Optional subtle Footwear toe-caps under trousers hem (y = 952..986)
-  if (footwear) {
-    const shoeRgb = parseHexRgb(footwear.hex, "#F8FAFC");
-    for (const cx of [292, 476]) {
-      const shoePoly: Point2[] = [
-        { x: cx - 44, y: 952 },
-        { x: cx + 44, y: 952 },
-        { x: cx + 50, y: 986 },
-        { x: cx - 50, y: 986 },
-      ];
-      fillGarmentPolygon(pixels, width, height, shoePoly, shoeRgb, "Polos", 0.7);
-    }
-  }
-
-  // 2. Inner Top (Atasan) rendered cleanly across the center torso
+  // UPPER HALF (y = 64..504): Inner Top + Optional Open Outer Layer
   if (top) {
     const topRgb = parseHexRgb(top.hex, "#FFFFFF");
-    const lowerTop = sanitizeText(top.name, 80).toLowerCase();
     const isTee =
-      lowerTop.includes("kaos") ||
-      lowerTop.includes("t-shirt") ||
-      lowerTop.includes("tee");
+      top.name.toLowerCase().includes("kaos") ||
+      top.name.toLowerCase().includes("t-shirt");
 
     const topPoly: Point2[] = outer
       ? [
-          // Full inner shirt torso & collar visible inside the open outerwear
-          { x: 292, y: 146 },
-          { x: 348, y: 178 },
-          { x: 420, y: 178 },
-          { x: 476, y: 146 },
-          { x: 526, y: 185 },
-          { x: 526, y: 758 },
-          { x: 242, y: 758 },
-          { x: 242, y: 185 },
+          { x: 292, y: 74 },
+          { x: 384, y: 108 },
+          { x: 476, y: 74 },
+          { x: 518, y: 108 },
+          { x: 518, y: 502 },
+          { x: 250, y: 502 },
+          { x: 250, y: 108 },
         ]
       : isTee
         ? [
-            { x: 304, y: 155 },
-            { x: 384, y: 196 },
-            { x: 464, y: 155 },
-            { x: 568, y: 194 },
-            { x: 672, y: 356 },
-            { x: 594, y: 414 },
-            { x: 540, y: 344 },
-            { x: 546, y: 766 },
-            { x: 222, y: 766 },
-            { x: 228, y: 344 },
-            { x: 174, y: 414 },
-            { x: 96, y: 356 },
-            { x: 200, y: 194 },
+            { x: 304, y: 78 },
+            { x: 384, y: 112 },
+            { x: 464, y: 78 },
+            { x: 556, y: 112 },
+            { x: 646, y: 236 },
+            { x: 582, y: 278 },
+            { x: 526, y: 218 },
+            { x: 530, y: 504 },
+            { x: 238, y: 504 },
+            { x: 242, y: 218 },
+            { x: 186, y: 278 },
+            { x: 122, y: 236 },
+            { x: 212, y: 112 },
           ]
         : [
-            { x: 302, y: 150 },
-            { x: 384, y: 204 },
-            { x: 466, y: 150 },
-            { x: 566, y: 192 },
-            { x: 672, y: 695 },
-            { x: 608, y: 712 },
-            { x: 538, y: 340 },
-            { x: 546, y: 768 },
-            { x: 222, y: 768 },
-            { x: 230, y: 340 },
-            { x: 160, y: 712 },
-            { x: 96, y: 695 },
-            { x: 202, y: 192 },
+            { x: 304, y: 76 },
+            { x: 384, y: 114 },
+            { x: 464, y: 76 },
+            { x: 556, y: 110 },
+            { x: 650, y: 468 },
+            { x: 594, y: 480 },
+            { x: 526, y: 218 },
+            { x: 530, y: 504 },
+            { x: 238, y: 504 },
+            { x: 242, y: 218 },
+            { x: 174, y: 480 },
+            { x: 118, y: 468 },
+            { x: 212, y: 110 },
           ];
 
     fillGarmentPolygon(
@@ -689,133 +776,35 @@ function generateServerLayeredFlatLayPng(
       top.pattern,
       isLightRgb(topRgb) ? 0.78 : 0.68
     );
-
-    // Shirt collar wings when not a crewneck t-shirt
-    if (!isTee) {
-      const collarShade = {
-        r: clampByte(topRgb.r * 0.95),
-        g: clampByte(topRgb.g * 0.95),
-        b: clampByte(topRgb.b * 0.95),
-      };
-      fillGarmentPolygon(
-        pixels,
-        width,
-        height,
-        [
-          { x: 312, y: 136 },
-          { x: 380, y: 178 },
-          { x: 346, y: 214 },
-          { x: 298, y: 168 },
-        ],
-        collarShade,
-        "Polos",
-        0.72
-      );
-      fillGarmentPolygon(
-        pixels,
-        width,
-        height,
-        [
-          { x: 456, y: 136 },
-          { x: 470, y: 168 },
-          { x: 422, y: 214 },
-          { x: 388, y: 178 },
-        ],
-        collarShade,
-        "Polos",
-        0.72
-      );
-    }
   }
 
-  // 3. Outer (Blazer Kasual / Jaket Bomber / Hoodie Fleece) layered VISIBLY OPEN over the inner Top
   if (outer) {
     const outRgb = parseHexRgb(outer.hex, "#64748B");
-    const lowerOuter = sanitizeText(outer.name, 80).toLowerCase();
-    const isHoodie = lowerOuter.includes("hoodie");
-    const isBlazer = lowerOuter.includes("blazer");
-
-    // Sculpted hood behind neck when Outer is a Hoodie
-    if (isHoodie) {
-      const hoodRgb = {
-        r: clampByte(outRgb.r * 0.88),
-        g: clampByte(outRgb.g * 0.88),
-        b: clampByte(outRgb.b * 0.88),
-      };
-      fillGarmentPolygon(
-        pixels,
-        width,
-        height,
-        [
-          { x: 266, y: 164 },
-          { x: 288, y: 92 },
-          { x: 384, y: 74 },
-          { x: 480, y: 92 },
-          { x: 502, y: 164 },
-          { x: 454, y: 154 },
-          { x: 384, y: 132 },
-          { x: 314, y: 154 },
-        ],
-        hoodRgb,
-        "Polos",
-        0.65
-      );
-    }
-
-    // Soft cast shadow from open outer panels onto the inner shirt
-    const shadowBandLeft: Point2[] = [
-      { x: 318, y: 172 },
-      { x: 334, y: 172 },
-      { x: 342, y: 758 },
-      { x: 318, y: 758 },
+    const leftPanel: Point2[] = [
+      { x: 298, y: 70 },
+      { x: 330, y: 98 },
+      { x: 334, y: 506 },
+      { x: 232, y: 508 },
+      { x: 238, y: 222 },
+      { x: 170, y: 488 },
+      { x: 114, y: 474 },
+      { x: 206, y: 108 },
     ];
-    const shadowBandRight: Point2[] = [
-      { x: 434, y: 172 },
-      { x: 450, y: 172 },
-      { x: 450, y: 758 },
-      { x: 426, y: 758 },
+    const rightPanel: Point2[] = [
+      { x: 470, y: 70 },
+      { x: 562, y: 108 },
+      { x: 654, y: 474 },
+      { x: 598, y: 488 },
+      { x: 530, y: 222 },
+      { x: 536, y: 508 },
+      { x: 434, y: 506 },
+      { x: 438, y: 98 },
     ];
-    for (const sb of [shadowBandLeft, shadowBandRight]) {
-      for (let y = 172; y <= 758; y += 1) {
-        for (let x = 316; x <= 452; x += 1) {
-          if (!pointInPolygon(x + 0.5, y + 0.5, sb)) continue;
-          const idx = (y * width + x) * 3;
-          pixels[idx] = clampByte(pixels[idx] * 0.84);
-          pixels[idx + 1] = clampByte(pixels[idx + 1] * 0.84);
-          pixels[idx + 2] = clampByte(pixels[idx + 2] * 0.86);
-        }
-      }
-    }
-
-    // Left open outer jacket panel + long sleeve
-    const leftOuterPanel: Point2[] = [
-      { x: 298, y: 140 },
-      { x: 326, y: 174 },
-      { x: 332, y: isBlazer ? 746 : 776 },
-      { x: 214, y: 782 },
-      { x: 222, y: 348 },
-      { x: 154, y: 734 },
-      { x: 88, y: 716 },
-      { x: 194, y: 190 },
-    ];
-
-    // Right open outer jacket panel + long sleeve
-    const rightOuterPanel: Point2[] = [
-      { x: 470, y: 140 },
-      { x: 574, y: 190 },
-      { x: 680, y: 716 },
-      { x: 614, y: 734 },
-      { x: 546, y: 348 },
-      { x: 554, y: 782 },
-      { x: 436, y: isBlazer ? 746 : 776 },
-      { x: 442, y: 174 },
-    ];
-
     fillGarmentPolygon(
       pixels,
       width,
       height,
-      leftOuterPanel,
+      leftPanel,
       outRgb,
       outer.pattern,
       0.66
@@ -824,58 +813,16 @@ function generateServerLayeredFlatLayPng(
       pixels,
       width,
       height,
-      rightOuterPanel,
+      rightPanel,
       outRgb,
       outer.pattern,
       0.66
     );
-
-    // Tailored notched blazer lapels when Outer is a Blazer
-    if (isBlazer) {
-      const lapelRgb = {
-        r: clampByte(outRgb.r * 1.12),
-        g: clampByte(outRgb.g * 1.12),
-        b: clampByte(outRgb.b * 1.12),
-      };
-      fillGarmentPolygon(
-        pixels,
-        width,
-        height,
-        [
-          { x: 294, y: 144 },
-          { x: 328, y: 174 },
-          { x: 332, y: 455 },
-          { x: 282, y: 300 },
-          { x: 298, y: 268 },
-          { x: 278, y: 248 },
-        ],
-        lapelRgb,
-        outer.pattern,
-        0.62
-      );
-      fillGarmentPolygon(
-        pixels,
-        width,
-        height,
-        [
-          { x: 474, y: 144 },
-          { x: 490, y: 248 },
-          { x: 470, y: 268 },
-          { x: 486, y: 300 },
-          { x: 436, y: 455 },
-          { x: 440, y: 174 },
-        ],
-        lapelRgb,
-        outer.pattern,
-        0.62
-      );
-    }
   }
 
   return encodeRgbBufferToPng(width, height, pixels);
 }
 
-/** Parses a data URL or raw base64 string into a clean base64 payload + normalized mime type. */
 function parseImagePayload(
   raw: unknown,
   explicitMime: unknown
@@ -986,12 +933,11 @@ async function runGeminiStylingAudit(params: {
     );
 
     if (!cleanedJsonText) {
-      const finishReason = response.candidates?.[0]?.finishReason;
-      const reasonDetail = finishReason ? ` (finishReason: ${finishReason})` : "";
       return {
         ok: false,
         status: 422,
-        error: `Gemini AI tidak mengembalikan teks JSON untuk foto ini${reasonDetail}. Pastikan Anda mengunggah foto berdiri yang jelas.`,
+        error:
+          "Gemini AI tidak mengembalikan teks JSON untuk foto ini. Pastikan foto berdiri terlihat jelas.",
       };
     }
 
@@ -1009,15 +955,15 @@ async function runGeminiStylingAudit(params: {
     return {
       ok: true,
       analysis: {
-        fitScore: clampScore(parsed.fitScore, 88),
+        fitScore: clampScore(parsed.fitScore, 90),
         lightingFilter:
           sanitizeText(parsed.lightingFilter, 120) || "Cahaya Alami Seimbang",
         fabricDrapeNote:
           sanitizeText(parsed.fabricDrapeNote, 240) ||
-          `Jatuh kain ukuran ${recommendedSize} menyesuaikan proporsi ${tb} cm / ${bb} kg secara rapi dan proporsional.`,
+          `Jatuh kain ukuran ${recommendedSize} menyesuaikan proporsi ${tb} cm / ${bb} kg dari atasan hingga celana.`,
         stylingVerdict:
           sanitizeText(parsed.stylingVerdict, 320) ||
-          "Perpaduan warna dan lapisan pakaian terlihat serasi, proporsional, serta menyatu alami dengan pencahayaan foto Anda.",
+          "Perpaduan atasan, celana, alas kaki, dan aksesoris tampak proporsional serta serasi dari ujung kepala hingga kaki.",
       },
     };
   } catch (error: unknown) {
@@ -1035,7 +981,7 @@ async function runGeminiStylingAudit(params: {
 }
 
 // ---------------------------------------------------------------------------
-// Hugging Face Spaces virtual try-on (@gradio/client)
+// Full-Body VTON Cascade: CatVTON (`overall`) -> Kolors -> OOTDiffusion (`Dresses`)
 // ---------------------------------------------------------------------------
 
 type HfToken = `hf_${string}`;
@@ -1045,7 +991,6 @@ function resolveHfToken(): HfToken | undefined {
   return token && token.startsWith("hf_") ? (token as HfToken) : undefined;
 }
 
-/** Recursively finds the first image reference (FileData.url / path / data URL) in a Gradio response. */
 function extractImageReference(
   data: unknown,
   rootUrl?: string,
@@ -1086,7 +1031,6 @@ function extractImageReference(
   return null;
 }
 
-/** Downloads a Space output file and inlines it as a data URL so it survives Space file expiry & enables downloads. */
 async function inlineRemoteImage(
   url: string,
   token?: HfToken
@@ -1096,7 +1040,7 @@ async function inlineRemoteImage(
     const res = await withTimeout(
       fetch(url, token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
       10_000,
-      "Unduhan hasil try-on"
+      "Unduhan hasil Full-Body VTON"
     );
     if (!res.ok) return url;
     const contentType = res.headers.get("content-type")?.split(";")[0]?.trim();
@@ -1119,7 +1063,7 @@ interface HfTryOnInput {
 
 interface HfSpaceAdapter {
   spaceId: string;
-  source: Exclude<VirtualTryOnSource, "canvas-fallback">;
+  source: VirtualTryOnSource;
   label: string;
   timeoutMs: number;
   predict: (client: Client, input: HfTryOnInput) => Promise<unknown>;
@@ -1127,35 +1071,55 @@ interface HfSpaceAdapter {
 
 const HF_SPACE_ADAPTERS: HfSpaceAdapter[] = [
   {
-    spaceId: HF_PRIMARY_SPACE,
-    source: "idm-vton",
-    label: "IDM-VTON",
-    timeoutMs: HF_PRIMARY_TIMEOUT_MS,
+    spaceId: HF_CATVTON_SPACE,
+    source: "cat-vton",
+    label: "CatVTON Full-Body (Overall)",
+    timeoutMs: HF_CATVTON_TIMEOUT_MS,
     predict: async (client, input) => {
-      const result = await client.predict("/tryon", {
-        dict: {
-          background: handle_file(input.person),
-          layers: [],
-          composite: null,
-        },
-        garm_img: handle_file(input.garment),
-        garment_des: input.garmentDescription,
-        is_checked: true,
-        is_checked_crop: false,
-        denoise_steps: 30,
-        seed: 42,
-      });
-      return result.data;
+      const personEditorPayload = {
+        background: handle_file(input.person),
+        layers: [],
+        composite: null,
+      };
+      try {
+        const result = await client.predict("/submit_function", {
+          person_image: personEditorPayload,
+          cloth_image: handle_file(input.garment),
+          cloth_type: "overall",
+          num_inference_steps: 30,
+          guidance_scale: 2.5,
+          seed: 42,
+          show_type: "result only",
+        });
+        return result.data;
+      } catch (err: unknown) {
+        const msg = errorMessageOf(err, "").toLowerCase();
+        if (
+          msg.includes("endpoint") ||
+          msg.includes("submit_function") ||
+          msg.includes("parameter")
+        ) {
+          const fallbackRes = await client.predict(0, [
+            personEditorPayload,
+            handle_file(input.garment),
+            "overall",
+            30,
+            2.5,
+            42,
+            "result only",
+          ]);
+          return fallbackRes.data;
+        }
+        throw err;
+      }
     },
   },
   {
     spaceId: HF_KOLORS_SPACE,
     source: "kolors-vton",
-    label: "Kolors Virtual Try-On",
+    label: "Kolors Full-Outfit VTON",
     timeoutMs: HF_KOLORS_TIMEOUT_MS,
     predict: async (client, input) => {
-      // Positional parameters [person_img/imgs, garment_img/garm_img, seed, randomize_seed]
-      // avoid mismatch across Space revisions.
       const result = await client.predict("/tryon", [
         handle_file(input.person),
         handle_file(input.garment),
@@ -1168,29 +1132,31 @@ const HF_SPACE_ADAPTERS: HfSpaceAdapter[] = [
   {
     spaceId: HF_OOTD_SPACE,
     source: "oot-diffusion",
-    label: "OOTDiffusion",
+    label: "OOTDiffusion Full-Body",
     timeoutMs: HF_OOTD_TIMEOUT_MS,
     predict: async (client, input) => {
       try {
-        const result = await client.predict("/process_hd", {
-          vton_img: handle_file(input.person),
-          garm_img: handle_file(input.garment),
-          n_samples: 1,
-          n_steps: 20,
-          image_scale: 2.0,
-          seed: -1,
-        });
+        // Full-body Dress Code endpoint using `category: "Dresses"` (with automatic fallback to `"Dress"`)
+        const result = await client.predict("/process_dc", [
+          handle_file(input.person),
+          handle_file(input.garment),
+          "Dresses",
+          1,
+          20,
+          2.0,
+          -1,
+        ]);
         return result.data;
       } catch {
-        const fallbackResult = await client.predict("/process_dc", {
-          vton_img: handle_file(input.person),
-          garm_img: handle_file(input.garment),
-          category: "Upper-body",
-          n_samples: 1,
-          n_steps: 20,
-          image_scale: 2.0,
-          seed: -1,
-        });
+        const fallbackResult = await client.predict("/process_dc", [
+          handle_file(input.person),
+          handle_file(input.garment),
+          "Dress",
+          1,
+          20,
+          2.0,
+          -1,
+        ]);
         return fallbackResult.data;
       }
     },
@@ -1201,13 +1167,13 @@ type HfTryOnOutcome =
   | {
       ok: true;
       imageUrl: string;
-      source: HfSpaceAdapter["source"];
+      source: VirtualTryOnSource;
       spaceId: string;
       label: string;
     }
   | { ok: false; reason: string };
 
-async function runHuggingFaceTryOn(
+async function runHuggingFaceFullBodyTryOn(
   input: HfTryOnInput
 ): Promise<HfTryOnOutcome> {
   const token = resolveHfToken();
@@ -1279,7 +1245,7 @@ export async function POST(request: Request) {
     return Response.json(
       {
         error:
-          "GEMINI_API_KEY belum dikonfigurasi di server. Tambahkan GEMINI_API_KEY (dan HF_TOKEN untuk akselerasi VTON) pada environment variable (.env.local / Vercel).",
+          "GEMINI_API_KEY atau HF_TOKEN belum dikonfigurasi di server. Tambahkan variabel tersebut pada .env.local / Vercel untuk mengaktifkan Full-Body Virtual Try-On.",
       },
       { status: 503 }
     );
@@ -1302,7 +1268,7 @@ export async function POST(request: Request) {
     return Response.json(
       {
         error:
-          "Foto asli belum diunggah atau format gambar tidak didukung. Silakan unggah foto asli berformat JPEG, PNG, atau WebP terlebih dahulu sebelum menggunakan AI Virtual Try-On.",
+          "Foto asli belum diunggah atau format gambar tidak didukung. Silakan unggah foto full-body berformat JPEG, PNG, atau WebP terlebih dahulu.",
       },
       { status: 400 }
     );
@@ -1331,7 +1297,7 @@ export async function POST(request: Request) {
     return Response.json(
       {
         error:
-          "Daftar pakaian untuk dianalisis masih kosong. Pastikan minimal terdapat Atasan dan Bawahan pada look ini.",
+          "Daftar pakaian untuk dianalisis masih kosong. Pastikan minimal terdapat Atasan dan Bawahan pada Look ini.",
       },
       { status: 400 }
     );
@@ -1354,18 +1320,14 @@ export async function POST(request: Request) {
     ) || "M";
 
   const formattedItems = formatItemsForPrompt(items);
-  const userPrompt = `Evaluate this preprocessed full-body user photo for virtual try-on styling. Selected multi-layer outfit: ${formattedItems}. Body profile: tb=${tb}cm, bb=${bb}kg, recommendedSize=${recommendedSize}. Return pure JSON: { "fitScore": number, "lightingFilter": string, "fabricDrapeNote": string, "stylingVerdict": string } with all text values in natural Indonesian.`;
+  const userPrompt = `Evaluate this preprocessed full-body user photo for head-to-toe virtual try-on styling. Selected complete outfit: ${formattedItems}. Body profile: tb=${tb}cm, bb=${bb}kg, recommendedSize=${recommendedSize}. Return pure JSON: { "fitScore": number, "lightingFilter": string, "fabricDrapeNote": string, "stylingVerdict": string } with all text values in natural Indonesian.`;
 
-  // Build rich multi-layer English VTON garment description inspecting Outer, Top, Bottom & Footwear
-  const garmentDescription = buildMultiLayerGarmentDescription(
+  const garmentDescription = buildFullOutfitDescription(
     items,
     body.garmentDescription
   );
 
-  // Inspect outfit layers: if client provided a multi-layer studio flat-lay (or no Outer is present
-  // and client sent a valid garment image), use it; otherwise generate a server-side multi-layer
-  // white-background flat-lay PNG showing Outer visibly layered over Top + Bottom.
-  const { outer: outerLayerItem } = inspectOutfitLayers(items);
+  // Full-Outfit Studio Collage: Upper half = Outer/Top, Lower half = Pants/Bottom
   const clientGarmentImage = parseImagePayload(
     body.garmentImageBase64,
     body.garmentMimeType
@@ -1373,20 +1335,17 @@ export async function POST(request: Request) {
   const clientGarmentUsable =
     clientGarmentImage !== null &&
     clientGarmentImage.base64.length <= 6_000_000 &&
-    (!outerLayerItem || body.garmentIsMultiLayer === true);
+    body.garmentIsFullOutfitCollage === true;
 
-  let garmentBlob: Blob;
-  if (clientGarmentUsable && clientGarmentImage) {
-    garmentBlob = new Blob(
-      [Buffer.from(clientGarmentImage.base64, "base64")],
-      { type: clientGarmentImage.mime }
-    );
-  } else {
-    const layeredPngBuffer = generateServerLayeredFlatLayPng(items);
-    garmentBlob = new Blob([new Uint8Array(layeredPngBuffer)], {
-      type: "image/png",
-    });
-  }
+  const garmentBlob: Blob =
+    clientGarmentUsable && clientGarmentImage
+      ? new Blob([Buffer.from(clientGarmentImage.base64, "base64")], {
+          type: clientGarmentImage.mime,
+        })
+      : new Blob(
+          [new Uint8Array(generateServerFullOutfitCollagePng(items))],
+          { type: "image/png" }
+        );
 
   const personBlob = new Blob([Buffer.from(personImage.base64, "base64")], {
     type: personImage.mime,
@@ -1408,14 +1367,14 @@ export async function POST(request: Request) {
         error: "GEMINI_API_KEY tidak tersedia",
       });
 
-  const hfPromise: Promise<HfTryOnOutcome> = runHuggingFaceTryOn({
+  const hfPromise: Promise<HfTryOnOutcome> = runHuggingFaceFullBodyTryOn({
     person: personBlob,
     garment: garmentBlob,
     garmentDescription,
   }).catch(
     (err: unknown): HfTryOnOutcome => ({
       ok: false,
-      reason: errorMessageOf(err, "Space tidak dapat dihubungi"),
+      reason: errorMessageOf(err, "Space VTON tidak dapat dihubungi"),
     })
   );
 
@@ -1424,58 +1383,51 @@ export async function POST(request: Request) {
     hfPromise,
   ]);
 
+  // Never fall back to boxy vector shapes on the user's photo: if all GPU spaces are busy/failed,
+  // return a clean 503 Indonesian status so the UI shows an error banner with "🔄 Coba Render Ulang".
   if (!hfOutcome.ok) {
-    console.warn(
-      `[gemini-tryon] Virtual try-on HF fallback: ${hfOutcome.reason}`
-    );
-  }
-
-  // Only return a hard HTTP error if Gemini failed with an authentication/key configuration error (401/403)
-  // AND Hugging Face VTON also failed; otherwise gracefully fall back to enhanced canvas composite (`isFallback: true`).
-  if (
-    !geminiOutcome.ok &&
-    !hfOutcome.ok &&
-    (geminiOutcome.status === 401 || geminiOutcome.status === 403)
-  ) {
+    console.warn(`[gemini-tryon] Full-Body VTON GPU busy: ${hfOutcome.reason}`);
     return Response.json(
-      { error: geminiOutcome.error },
-      { status: geminiOutcome.status }
+      {
+        error:
+          "Antrean GPU Full-Body AI (Hugging Face ZeroGPU) sedang sibuk atau melebihi batas waktu. Silakan tunggu beberapa detik lalu klik \"🔄 Coba Render Ulang\".",
+      },
+      { status: 503 }
     );
   }
 
   const analysis: GeminiStylingAnalysis = geminiOutcome.ok
     ? geminiOutcome.analysis
     : {
-        fitScore: 88,
+        fitScore: 90,
         lightingFilter: "Cahaya Studio Alami Seimbang",
-        fabricDrapeNote: `Proporsi lapisan pakaian ukuran ${recommendedSize} diselaraskan mengikuti postur ${tb} cm / ${bb} kg.`,
-        stylingVerdict: outerLayerItem
-          ? `Layering ${outerLayerItem.name} di atas pakaian dalam memberi dimensi rapi dan proporsional untuk postur Anda.`
-          : "Perpaduan warna dan siluet pakaian tampak serasi serta menyatu alami dengan pencahayaan foto.",
+        fabricDrapeNote: `Proporsi pakaian ukuran ${recommendedSize} dari atasan hingga celana diselaraskan mengikuti postur ${tb} cm / ${bb} kg.`,
+        stylingVerdict:
+          "Transformasi pakaian menyeluruh dari atasan hingga bawahan menyatu secara proporsional dengan postur dan pencahayaan foto Anda.",
       };
 
-  const isFallback = !hfOutcome.ok;
-  let tryOnStatusNote: string;
+  const overlaySpec = computeHeadToToeOverlaySpec(
+    items,
+    body.poseLandmarks,
+    analysis.lightingFilter
+  );
 
-  if (hfOutcome.ok) {
-    tryOnStatusNote =
-      hfOutcome.source === "idm-vton"
-        ? `Foto try-on realistis berhasil dirender oleh ${hfOutcome.label} (Hugging Face GPU).`
-        : `IDM-VTON sedang penuh, foto try-on realistis berhasil dirender oleh ${hfOutcome.label} (Hugging Face GPU).`;
-    if (!geminiOutcome.ok) {
-      tryOnStatusNote += " Ringkasan gaya menggunakan profil proporsi lokal.";
-    }
-  } else {
-    tryOnStatusNote =
-      "Semua antrean GPU Hugging Face sedang sibuk — menampilkan komposit kanvas fotorealistis berlapis. Klik 🔄 Ulangi Render kapan saja untuk mencoba kembali render AI penuh.";
-  }
+  const hasHeadToToeAddons = Boolean(overlaySpec.eyewear || overlaySpec.footwear);
+  const addonSuffix = hasHeadToToeAddons
+    ? " Sepatu & aksesoris diselaraskan mengikuti perspektif pose tubuh."
+    : "";
+
+  const tryOnStatusNote =
+    hfOutcome.source === "cat-vton"
+      ? `Transformasi Full-Body (Atasan + Celana) dirender oleh ${hfOutcome.label}.${addonSuffix}`
+      : `CatVTON sedang penuh — transformasi Full-Body berhasil dirender oleh ${hfOutcome.label}.${addonSuffix}`;
 
   const result: GeminiTryOnResponsePayload = {
     ...analysis,
-    generatedImageUrl: hfOutcome.ok ? hfOutcome.imageUrl : null,
-    tryOnSource: hfOutcome.ok ? hfOutcome.source : "canvas-fallback",
-    isFallback,
+    generatedImageUrl: hfOutcome.imageUrl,
+    tryOnSource: hfOutcome.source,
     tryOnStatusNote,
+    overlaySpec,
   };
 
   return Response.json(result, { status: 200 });

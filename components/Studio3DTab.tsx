@@ -26,7 +26,6 @@ import {
   Play,
   Pause,
   SkipForward,
-  Layers,
   AlertTriangle,
   Download,
   X,
@@ -44,7 +43,7 @@ import type {
 } from "@/components/Avatar3DScene";
 import type { ARMirrorStageProps } from "@/components/ARMirrorStage";
 import {
-  buildFiveCuratedLooks,
+  buildTwoCuratedLooks,
   type FullBodyPhotoStageProps,
   type FullBodyPhotoSession,
   type CuratedLookVariation,
@@ -2047,9 +2046,6 @@ export default function Studio3DTab() {
     lookJudul: string;
     peringkat: number;
   } | null>(null);
-  const [vectorPreviewsMap, setVectorPreviewsMap] = useState<
-    Record<string, string>
-  >({});
   const [cardCompareModes, setCardCompareModes] = useState<
     Record<string, TryOnCompareViewMode>
   >({});
@@ -2080,7 +2076,7 @@ export default function Studio3DTab() {
 
   // Shared 5 curated looks across Studio3DTab batch queue & FullBodyPhotoStage gallery
   const fiveCuratedLooks = useMemo(
-    () => buildFiveCuratedLooks(items, cuacaAktif),
+    () => buildTwoCuratedLooks(items, cuacaAktif),
     [items, cuacaAktif]
   );
 
@@ -2275,21 +2271,17 @@ export default function Studio3DTab() {
             ? data.generatedImageUrl.trim()
             : null;
         const validSources: VirtualTryOnSource[] = [
-          "idm-vton",
+          "cat-vton",
           "kolors-vton",
           "oot-diffusion",
-          "canvas-fallback",
         ];
         const tryOnSource: VirtualTryOnSource =
           generatedImageUrl &&
           data.tryOnSource &&
           validSources.includes(data.tryOnSource)
             ? data.tryOnSource
-            : "canvas-fallback";
-        const isFallback =
-          Boolean(data.isFallback) ||
-          !generatedImageUrl ||
-          tryOnSource === "canvas-fallback";
+            : "cat-vton";
+        if (!generatedImageUrl) throw new Error("Antrean GPU Full-Body AI sedang sibuk. Klik \"🔄 Coba Render Ulang\".");
         const tryOnStatusNote =
           typeof data.tryOnStatusNote === "string" &&
           data.tryOnStatusNote.trim().length > 0
@@ -2312,7 +2304,6 @@ export default function Studio3DTab() {
           compositeImageUrl,
           generatedImageUrl,
           tryOnSource,
-          isFallback,
           tryOnStatusNote,
           fitScore: analysisPayload.fitScore,
           lightingFilter: analysisPayload.lightingFilter,
@@ -2706,8 +2697,8 @@ export default function Studio3DTab() {
         Boolean(entry.item)
     );
     const sourceBadgeLabel =
-      modalAudit.tryOnSource === "idm-vton"
-        ? "IDM-VTON (Hugging Face GPU)"
+      modalAudit.tryOnSource === "cat-vton"
+        ? "CatVTON (Hugging Face GPU)"
         : modalAudit.tryOnSource === "kolors-vton"
           ? "Kolors VTON (Hugging Face GPU)"
           : modalAudit.tryOnSource === "oot-diffusion"
@@ -3389,7 +3380,6 @@ export default function Studio3DTab() {
                 autoRenderOnUpload={autoRenderOnUpload}
                 onAutoRenderOnUploadChange={setAutoRenderOnUpload}
                 onOpenLightbox={handleOpenLightbox}
-                onVectorPreviewsChange={setVectorPreviewsMap}
               />
             </div>
           ) : (
@@ -3530,7 +3520,7 @@ export default function Studio3DTab() {
                     src={
                       activeAuditEntry.compareMode === "ai"
                         ? activeAuditEntry.result.compositeImageUrl
-                        : (vectorPreviewsMap[activeAuditEntry.lookId] ??
+                        : (photoSession?.preprocessed.dataUrl ??
                           activeAuditEntry.result.compositeImageUrl)
                     }
                     alt={`Hasil Gemini AI - Look #${activeAuditEntry.peringkat}`}
@@ -3592,17 +3582,17 @@ export default function Studio3DTab() {
                     onClick={() =>
                       handleChangeCardCompareMode(
                         activeAuditEntry.cacheKey,
-                        "vector"
+                        "original"
                       )
                     }
                     className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                      activeAuditEntry.compareMode === "vector"
+                      activeAuditEntry.compareMode === "original"
                         ? "bg-[#0F5132] text-white shadow-2xs"
                         : "text-slate-600 hover:text-[#0F172A]"
                     }`}
                   >
-                    <Layers className="w-3 h-3" />
-                    <span>Overlay Vektor</span>
+                    <ImageUp className="w-3 h-3" />
+                    <span>Foto Asli</span>
                   </button>
                 </div>
 
@@ -3631,7 +3621,7 @@ export default function Studio3DTab() {
                     const activeSrc =
                       activeAuditEntry.compareMode === "ai"
                         ? activeAuditEntry.result.compositeImageUrl
-                        : (vectorPreviewsMap[activeAuditEntry.lookId] ??
+                        : (photoSession?.preprocessed.dataUrl ??
                           activeAuditEntry.result.compositeImageUrl);
                     if (!activeSrc) return;
                     const ext = activeSrc.startsWith("data:image/png")
@@ -3647,7 +3637,7 @@ export default function Studio3DTab() {
                     link.download = `wearwise-${
                       activeAuditEntry.compareMode === "ai"
                         ? "realistis-ai"
-                        : "overlay-vektor"
+                        : "foto-asli"
                     }-look-${activeAuditEntry.peringkat}.${ext}`;
                     link.href = activeSrc;
                     link.click();
