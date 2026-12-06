@@ -288,11 +288,30 @@ function ProceduralMannequin({
     outerName.includes("hoodie") || outerName.includes("fleece");
 
   const shoeName = (alasKaki?.nama || "").toLowerCase();
+  const isSlideSandal =
+    shoeName.includes("sandal") || shoeName.includes("slide");
+  const isCrocsShoe = shoeName.includes("crocs") || shoeName.includes("clog");
   const isFormalShoe =
     (alasKaki?.formalitas ?? 2) >= 4 ||
     shoeName.includes("pantofel") ||
     shoeName.includes("loafer") ||
     shoeName.includes("derby");
+
+  const accName = (aksesoris?.nama || "").toLowerCase();
+  const isCapAcc =
+    accName.includes("topi") ||
+    accName.includes("baseball") ||
+    accName.includes("cap");
+  const isWatchAcc = accName.includes("jam") || accName.includes("watch");
+  const isHeadsetAcc =
+    accName.includes("headset") || accName.includes("headphone");
+  const isMaskAcc = accName.includes("masker") || accName.includes("mask");
+  const isGlassesAcc =
+    Boolean(aksesoris) &&
+    !isCapAcc &&
+    !isWatchAcc &&
+    !isHeadsetAcc &&
+    !isMaskAcc;
 
   const glassesHex = aksesoris?.warnaHex || "#0F172A";
 
@@ -319,8 +338,9 @@ function ProceduralMannequin({
           <meshStandardMaterial color={mannequinJoint} roughness={0.6} />
         </mesh>
 
-        {/* ================= AKSESORIS: CURVED SEMI-TRANSPARENT UV EYEWEAR ================= */}
-        {aksesoris && (
+        {/* ================= AKSESORIS KEPALA & WAJAH ================= */}
+        {/* 1. Kacamata UV Semi-Transparan */}
+        {aksesoris && isGlassesAcc && (
           <group position={[0, 0.025, 0.192]}>
             {([-1, 1] as const).map((side) => (
               <group
@@ -397,6 +417,95 @@ function ProceduralMannequin({
             <mesh position={[0.148, 0.01, -0.082]} rotation={[0, -0.08, 0]}>
               <boxGeometry args={[0.01, 0.012, 0.175]} />
               <meshStandardMaterial color={glassesHex} roughness={0.3} />
+            </mesh>
+          </group>
+        )}
+
+        {/* 2. Topi Baseball */}
+        {aksesoris && isCapAcc && (
+          <group position={[0, 0.09, 0]}>
+            {/* Structured Cap Crown Dome */}
+            <mesh scale={[0.96, 0.85, 1.02]} castShadow>
+              <sphereGeometry
+                args={[0.205, 28, 20, 0, Math.PI * 2, 0, Math.PI * 0.52]}
+              />
+              <meshStandardMaterial color={glassesHex} roughness={0.72} />
+            </mesh>
+            {/* Top Crown Button */}
+            <mesh position={[0, 0.175, 0]}>
+              <sphereGeometry args={[0.018, 12, 12]} />
+              <meshStandardMaterial color={glassesHex} roughness={0.6} />
+            </mesh>
+            {/* Curved Forward Visor Bill */}
+            <RoundedBox
+              args={[0.25, 0.018, 0.19]}
+              radius={0.008}
+              smoothness={4}
+              position={[0, 0.005, 0.21]}
+              rotation={[0.18, 0, 0]}
+              castShadow
+            >
+              <meshStandardMaterial color={glassesHex} roughness={0.68} />
+            </RoundedBox>
+          </group>
+        )}
+
+        {/* 3. Headset Wireless */}
+        {aksesoris && isHeadsetAcc && (
+          <group position={[0, 0.02, 0]}>
+            {/* Over-Head Padded Band */}
+            <mesh position={[0, 0.02, 0]}>
+              <torusGeometry args={[0.215, 0.018, 16, 36, Math.PI]} />
+              <meshStandardMaterial
+                color={glassesHex}
+                roughness={0.4}
+                metalness={0.2}
+              />
+            </mesh>
+            {/* Left & Right Earcups */}
+            {([-1, 1] as const).map((side) => (
+              <group key={`earcup-${side}`} position={[side * 0.205, -0.01, 0]}>
+                <RoundedBox
+                  args={[0.055, 0.12, 0.095]}
+                  radius={0.024}
+                  smoothness={4}
+                  castShadow
+                >
+                  <meshStandardMaterial
+                    color={glassesHex}
+                    roughness={0.35}
+                    metalness={0.25}
+                  />
+                </RoundedBox>
+                <mesh position={[-side * 0.022, 0, 0]}>
+                  <boxGeometry args={[0.02, 0.095, 0.075]} />
+                  <meshStandardMaterial color="#334155" roughness={0.75} />
+                </mesh>
+              </group>
+            ))}
+          </group>
+        )}
+
+        {/* 4. Masker Kain */}
+        {aksesoris && isMaskAcc && (
+          <group position={[0, -0.065, 0.135]}>
+            <mesh scale={[0.92, 0.78, 0.58]} castShadow>
+              <sphereGeometry
+                args={[0.145, 24, 20, 0, Math.PI * 2, 0, Math.PI * 0.55]}
+              />
+              <meshStandardMaterial
+                color={glassesHex}
+                roughness={0.82}
+              />
+            </mesh>
+            {/* Thin Elastic Ear Loops */}
+            <mesh position={[-0.13, 0.02, -0.06]} rotation={[0, 0.5, 0]}>
+              <boxGeometry args={[0.008, 0.008, 0.12]} />
+              <meshStandardMaterial color="#475569" roughness={0.7} />
+            </mesh>
+            <mesh position={[0.13, 0.02, -0.06]} rotation={[0, -0.5, 0]}>
+              <boxGeometry args={[0.008, 0.008, 0.12]} />
+              <meshStandardMaterial color="#475569" roughness={0.7} />
             </mesh>
           </group>
         )}
@@ -692,6 +801,36 @@ function ProceduralMannequin({
               )}
             </mesh>
 
+            {/* 5. Jam Tangan Kulit on Left Wrist */}
+            {aksesoris && isWatchAcc && side === -1 && (
+              <group position={[0, -0.6, 0.012]}>
+                <mesh rotation={[Math.PI / 2, 0, 0]}>
+                  <torusGeometry
+                    args={[0.056 * limbScale, 0.014, 14, 28]}
+                  />
+                  <meshStandardMaterial color={glassesHex} roughness={0.6} />
+                </mesh>
+                <mesh
+                  position={[-0.048 * limbScale, 0, 0.02]}
+                  rotation={[0, -0.4, Math.PI / 2]}
+                >
+                  <cylinderGeometry args={[0.028, 0.028, 0.014, 20]} />
+                  <meshStandardMaterial
+                    color="#E2E8F0"
+                    metalness={0.6}
+                    roughness={0.25}
+                  />
+                </mesh>
+                <mesh
+                  position={[-0.052 * limbScale, 0, 0.024]}
+                  rotation={[0, -0.4, Math.PI / 2]}
+                >
+                  <cylinderGeometry args={[0.022, 0.022, 0.016, 20]} />
+                  <meshStandardMaterial color="#F8FAFC" roughness={0.3} />
+                </mesh>
+              </group>
+            )}
+
             <mesh
               position={[0, -0.67, 0.02]}
               scale={[0.85 * limbScale, 1.12, 0.7 * limbScale]}
@@ -764,41 +903,131 @@ function ProceduralMannequin({
         ))}
       </group>
 
-      {/* ================= ALAS KAKI (SNEAKERS / FORMAL SHOES) ================= */}
+      {/* ================= ALAS KAKI (SNEAKERS / PANTOFEL / SANDAL / CROCS) ================= */}
       {([-1, 1] as const).map((side) => (
         <group
           key={`shoe-${side}`}
           position={[side * legOffsetX, -1.14, 0.055]}
         >
-          <RoundedBox
-            args={[0.152 * limbScale, 0.1, isWanita ? 0.285 : 0.305]}
-            radius={0.042}
-            smoothness={4}
-            position={[0, 0.02, 0]}
-            castShadow
-            receiveShadow
-          >
-            <meshStandardMaterial
-              key={`shoe-up-${side}-${shoeMat.color}-${Boolean(shoeMat.map)}`}
-              color={shoeMat.color}
-              map={shoeMat.map}
-              roughness={isFormalShoe ? 0.28 : 0.65}
-              metalness={isFormalShoe ? 0.18 : 0.02}
-            />
-          </RoundedBox>
+          {isSlideSandal ? (
+            /* Sandal Slide: Open-Toe Footbed + Mannequin Foot + Wide Midfoot Strap */
+            <>
+              <RoundedBox
+                args={[0.135 * limbScale, 0.068, isWanita ? 0.26 : 0.28]}
+                radius={0.03}
+                smoothness={4}
+                position={[0, 0.005, 0]}
+                castShadow
+              >
+                <meshStandardMaterial color={mannequinSkin} roughness={0.55} />
+              </RoundedBox>
+              {/* Wide Slide Strap */}
+              <RoundedBox
+                args={[0.158 * limbScale, 0.078, 0.12]}
+                radius={0.025}
+                smoothness={4}
+                position={[0, 0.018, 0.015]}
+                castShadow
+              >
+                <meshStandardMaterial
+                  key={`slide-st-${side}-${shoeMat.color}`}
+                  color={shoeMat.color}
+                  map={shoeMat.map}
+                  roughness={0.6}
+                />
+              </RoundedBox>
+              {/* Slide Sole */}
+              <RoundedBox
+                args={[0.162 * limbScale, 0.032, isWanita ? 0.295 : 0.315]}
+                radius={0.014}
+                smoothness={4}
+                position={[0, -0.045, 0]}
+                castShadow
+              >
+                <meshStandardMaterial
+                  color={alasKaki?.warnaHex || "#1E293B"}
+                  roughness={0.65}
+                />
+              </RoundedBox>
+            </>
+          ) : isCrocsShoe ? (
+            /* Crocs Klasik: Chunky Rounded Clog + Ventilation Dots + Heel Strap */
+            <>
+              <RoundedBox
+                args={[0.165 * limbScale, 0.105, isWanita ? 0.29 : 0.31]}
+                radius={0.048}
+                smoothness={4}
+                position={[0, 0.02, 0.005]}
+                castShadow
+                receiveShadow
+              >
+                <meshStandardMaterial
+                  key={`croc-up-${side}-${shoeMat.color}`}
+                  color={shoeMat.color}
+                  map={shoeMat.map}
+                  roughness={0.55}
+                />
+              </RoundedBox>
+              {/* Ventilation Port Accents */}
+              {[-0.03, 0, 0.03].map((vx, vIdx) => (
+                <mesh
+                  key={`vent-${vIdx}`}
+                  position={[vx, 0.074, 0.075]}
+                  rotation={[-0.2, 0, 0]}
+                >
+                  <cylinderGeometry args={[0.009, 0.009, 0.006, 10]} />
+                  <meshStandardMaterial color="#64748B" roughness={0.8} />
+                </mesh>
+              ))}
+              <RoundedBox
+                args={[0.172 * limbScale, 0.038, isWanita ? 0.305 : 0.325]}
+                radius={0.016}
+                smoothness={4}
+                position={[0, -0.044, 0.005]}
+                castShadow
+              >
+                <meshStandardMaterial
+                  color={alasKaki?.warnaHex || "#F8FAFC"}
+                  roughness={0.6}
+                />
+              </RoundedBox>
+            </>
+          ) : (
+            /* Default Sneakers / Formal Shoes */
+            <>
+              <RoundedBox
+                args={[0.152 * limbScale, 0.1, isWanita ? 0.285 : 0.305]}
+                radius={0.042}
+                smoothness={4}
+                position={[0, 0.02, 0]}
+                castShadow
+                receiveShadow
+              >
+                <meshStandardMaterial
+                  key={`shoe-up-${side}-${shoeMat.color}-${Boolean(
+                    shoeMat.map
+                  )}`}
+                  color={shoeMat.color}
+                  map={shoeMat.map}
+                  roughness={isFormalShoe ? 0.28 : 0.65}
+                  metalness={isFormalShoe ? 0.18 : 0.02}
+                />
+              </RoundedBox>
 
-          <RoundedBox
-            args={[0.162 * limbScale, 0.036, isWanita ? 0.3 : 0.32]}
-            radius={0.014}
-            smoothness={4}
-            position={[0, -0.045, 0]}
-            castShadow
-          >
-            <meshStandardMaterial
-              color={isFormalShoe ? "#1E293B" : "#FFFFFF"}
-              roughness={0.5}
-            />
-          </RoundedBox>
+              <RoundedBox
+                args={[0.162 * limbScale, 0.036, isWanita ? 0.3 : 0.32]}
+                radius={0.014}
+                smoothness={4}
+                position={[0, -0.045, 0]}
+                castShadow
+              >
+                <meshStandardMaterial
+                  color={isFormalShoe ? "#1E293B" : "#FFFFFF"}
+                  roughness={0.5}
+                />
+              </RoundedBox>
+            </>
+          )}
         </group>
       ))}
     </group>

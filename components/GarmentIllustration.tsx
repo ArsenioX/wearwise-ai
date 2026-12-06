@@ -60,12 +60,19 @@ export default function GarmentIllustration({
   const isAccessory =
     lowerKat.includes("aksesoris") ||
     lowerKat.includes("kacamata") ||
-    lowerNama.includes("kacamata");
+    lowerNama.includes("kacamata") ||
+    lowerNama.includes("topi") ||
+    lowerNama.includes("baseball") ||
+    lowerNama.includes("jam") ||
+    lowerNama.includes("headset") ||
+    lowerNama.includes("masker");
   const isShoe =
     !isAccessory &&
     (lowerKat.includes("alas kaki") ||
       lowerKat.includes("sepatu") ||
-      lowerKat.includes("sneaker"));
+      lowerKat.includes("sneaker") ||
+      lowerNama.includes("sandal") ||
+      lowerNama.includes("crocs"));
   const isBottom =
     !isAccessory &&
     (lowerKat.includes("bawahan") ||
@@ -219,16 +226,317 @@ export default function GarmentIllustration({
       )}
 
       <linearGradient id={lensGradId} x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stopColor="#1E293B" stopOpacity="0.92" />
-        <stop offset="55%" stopColor="#0F172A" stopOpacity="0.86" />
-        <stop offset="100%" stopColor="#334155" stopOpacity="0.78" />
+        <stop offset="0%" stopColor="#1E293B" stopOpacity="0.76" />
+        <stop offset="55%" stopColor="#0F172A" stopOpacity="0.72" />
+        <stop offset="100%" stopColor="#334155" stopOpacity="0.65" />
       </linearGradient>
     </defs>
   );
 
-  // 0. AKSESORIS - KACAMATA UV EDITORIAL
+  // 0. AKSESORIS SUBTYPES (TOPI, JAM TANGAN, HEADSET, MASKER, KACAMATA)
   if (isAccessory) {
     const frameEdgeStroke = isVeryDark ? "#334155" : outerStroke;
+
+    // 0A. TOPI BASEBALL
+    if (
+      lowerNama.includes("topi") ||
+      lowerNama.includes("baseball") ||
+      lowerNama.includes("cap")
+    ) {
+      return (
+        <svg
+          viewBox="0 0 220 220"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+          className={className}
+          role="img"
+          aria-label={nama || "Ilustrasi Topi Baseball"}
+        >
+          {renderPatternDefs()}
+          <g filter={`url(#${shadowId})`}>
+            {/* Structured 6-Panel Crown Dome */}
+            <path
+              d="M42 126C42 78 68 50 108 50C148 50 172 78 174 124C144 118 78 118 42 126Z"
+              fill={`url(#${patternId})`}
+              stroke={frameEdgeStroke}
+              strokeWidth="2.2"
+              strokeLinejoin="round"
+            />
+            {/* Crown Panel Seams & Top Button */}
+            <path
+              d="M108 50C90 72 80 96 78 121M108 50C126 72 136 96 138 121"
+              stroke={seamStroke}
+              strokeWidth="1.5"
+            />
+            <ellipse
+              cx="108"
+              cy="49"
+              rx="7"
+              ry="4"
+              fill={warnaHex}
+              stroke={frameEdgeStroke}
+              strokeWidth="1.8"
+            />
+            {/* Breathable Eyelet Vents */}
+            <circle cx="88" cy="76" r="2.2" fill={seamStroke} />
+            <circle cx="128" cy="76" r="2.2" fill={seamStroke} />
+            {/* Curved Visor Bill */}
+            <path
+              d="M42 124C76 116 138 116 174 124L202 144C196 156 160 162 126 156C88 150 56 138 42 124Z"
+              fill={`url(#${patternId})`}
+              stroke={frameEdgeStroke}
+              strokeWidth="2.2"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M54 130C92 124 148 128 192 144"
+              stroke={seamStroke}
+              strokeWidth="1.4"
+              strokeDasharray="4 2"
+            />
+          </g>
+        </svg>
+      );
+    }
+
+    // 0B. JAM TANGAN KULIT
+    if (lowerNama.includes("jam") || lowerNama.includes("watch")) {
+      return (
+        <svg
+          viewBox="0 0 220 220"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+          className={className}
+          role="img"
+          aria-label={nama || "Ilustrasi Jam Tangan"}
+        >
+          {renderPatternDefs()}
+          <g filter={`url(#${shadowId})`}>
+            {/* Top & Bottom Stitched Leather Straps */}
+            <rect
+              x="88"
+              y="22"
+              width="44"
+              height="62"
+              rx="6"
+              fill={`url(#${patternId})`}
+              stroke={frameEdgeStroke}
+              strokeWidth="2.1"
+            />
+            <rect
+              x="88"
+              y="136"
+              width="44"
+              height="62"
+              rx="6"
+              fill={`url(#${patternId})`}
+              stroke={frameEdgeStroke}
+              strokeWidth="2.1"
+            />
+            {/* Buckle & Keeper Loop */}
+            <rect
+              x="85"
+              y="38"
+              width="50"
+              height="8"
+              rx="2"
+              fill={shadeFill}
+              stroke={frameEdgeStroke}
+              strokeWidth="1.5"
+            />
+            {[152, 166, 180].map((hy) => (
+              <circle key={hy} cx="110" cy={hy} r="2.2" fill={seamStroke} />
+            ))}
+            {/* Metallic Lugs & Crown */}
+            <rect
+              x="150"
+              y="104"
+              width="8"
+              height="12"
+              rx="2"
+              fill="#CBD5E1"
+              stroke="#475569"
+              strokeWidth="1.5"
+            />
+            {/* Brushed Metallic Watch Case & Clean White Dial */}
+            <circle
+              cx="110"
+              cy="110"
+              r="42"
+              fill="#E2E8F0"
+              stroke="#475569"
+              strokeWidth="2.4"
+            />
+            <circle
+              cx="110"
+              cy="110"
+              r="34"
+              fill="#F8FAFC"
+              stroke="#94A3B8"
+              strokeWidth="1.6"
+            />
+            {/* Dial Hour Indices & Watch Hands */}
+            <path
+              d="M110 81V86M110 134V139M81 110H86M134 110H139"
+              stroke="#0F172A"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+            />
+            <path
+              d="M110 110L110 91M110 110L125 118"
+              stroke="#0F5132"
+              strokeWidth="2.8"
+              strokeLinecap="round"
+            />
+            <circle cx="110" cy="110" r="3.2" fill="#F59E0B" />
+          </g>
+        </svg>
+      );
+    }
+
+    // 0C. HEADSET WIRELESS
+    if (lowerNama.includes("headset") || lowerNama.includes("headphone")) {
+      return (
+        <svg
+          viewBox="0 0 220 220"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+          className={className}
+          role="img"
+          aria-label={nama || "Ilustrasi Headset Wireless"}
+        >
+          {renderPatternDefs()}
+          <g filter={`url(#${shadowId})`}>
+            {/* Padded Headband Arch */}
+            <path
+              d="M48 124V104C48 64 75 38 110 38C145 38 172 64 172 104V124"
+              stroke={warnaHex}
+              strokeWidth="14"
+              strokeLinecap="round"
+            />
+            <path
+              d="M48 124V104C48 64 75 38 110 38C145 38 172 64 172 104V124"
+              stroke={frameEdgeStroke}
+              strokeWidth="2.2"
+              strokeLinecap="round"
+            />
+            {/* Metallic Slider Arms */}
+            <line
+              x1="48"
+              y1="114"
+              x2="48"
+              y2="132"
+              stroke="#94A3B8"
+              strokeWidth="5"
+            />
+            <line
+              x1="172"
+              y1="114"
+              x2="172"
+              y2="132"
+              stroke="#94A3B8"
+              strokeWidth="5"
+            />
+            {/* Left & Right Sculpted Oval Earcups */}
+            <rect
+              x="32"
+              y="120"
+              width="32"
+              height="58"
+              rx="16"
+              fill={`url(#${patternId})`}
+              stroke={frameEdgeStroke}
+              strokeWidth="2.2"
+            />
+            <rect
+              x="56"
+              y="126"
+              width="12"
+              height="46"
+              rx="6"
+              fill="#334155"
+              stroke={frameEdgeStroke}
+              strokeWidth="1.6"
+            />
+            <rect
+              x="156"
+              y="120"
+              width="32"
+              height="58"
+              rx="16"
+              fill={`url(#${patternId})`}
+              stroke={frameEdgeStroke}
+              strokeWidth="2.2"
+            />
+            <rect
+              x="152"
+              y="126"
+              width="12"
+              height="46"
+              rx="6"
+              fill="#334155"
+              stroke={frameEdgeStroke}
+              strokeWidth="1.6"
+            />
+            {/* Wireless Status Accent Dot */}
+            <circle cx="172" cy="162" r="2.6" fill="#10B981" />
+          </g>
+        </svg>
+      );
+    }
+
+    // 0D. MASKER KAIN
+    if (lowerNama.includes("masker") || lowerNama.includes("mask")) {
+      return (
+        <svg
+          viewBox="0 0 220 220"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+          className={className}
+          role="img"
+          aria-label={nama || "Ilustrasi Masker Kain"}
+        >
+          {renderPatternDefs()}
+          <g filter={`url(#${shadowId})`}>
+            {/* Elastic Ear Loops */}
+            <path
+              d="M54 88C26 86 22 136 56 138"
+              stroke={frameEdgeStroke}
+              strokeWidth="4"
+              strokeLinecap="round"
+            />
+            <path
+              d="M166 88C194 86 198 136 164 138"
+              stroke={frameEdgeStroke}
+              strokeWidth="4"
+              strokeLinecap="round"
+            />
+            {/* 3D Ergonomic Cloth Mask Body */}
+            <path
+              d="M54 84C74 78 96 68 110 66C124 68 146 78 166 84L162 138C144 152 126 160 110 162C94 160 76 152 58 138L54 84Z"
+              fill={`url(#${patternId})`}
+              stroke={frameEdgeStroke}
+              strokeWidth="2.2"
+              strokeLinejoin="round"
+            />
+            {/* Center Vertical Contour Seam & Nose Wire Stitch */}
+            <path
+              d="M110 67C113 98 113 130 110 161"
+              stroke={seamStroke}
+              strokeWidth="1.8"
+              strokeDasharray="4 2"
+            />
+            <path
+              d="M62 88C84 82 98 74 110 72C122 74 136 82 158 88"
+              stroke={seamStroke}
+              strokeWidth="1.4"
+            />
+          </g>
+        </svg>
+      );
+    }
+
+    // 0E. DEFAULT AKSESORIS - KACAMATA UV EDITORIAL
     return (
       <svg
         viewBox="0 0 220 220"
@@ -810,8 +1118,154 @@ export default function GarmentIllustration({
     );
   }
 
-  // 5. ALAS KAKI - SNEAKERS / SEPATU MODERN
+  // 5. ALAS KAKI SUBTYPES (SANDAL SLIDE, CROCS, SNEAKERS / SEPATU)
   if (isShoe) {
+    // 5A. SANDAL SLIDE
+    if (lowerNama.includes("sandal") || lowerNama.includes("slide")) {
+      return (
+        <svg
+          viewBox="0 0 220 220"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+          className={className}
+          role="img"
+          aria-label={nama || "Ilustrasi Sandal Slide"}
+        >
+          {renderPatternDefs()}
+          <g filter={`url(#${shadowId})`}>
+            {/* Back Pair Slide Sandal */}
+            <g transform="translate(10, -24) scale(0.92)" opacity="0.72">
+              <rect
+                x="30"
+                y="142"
+                width="162"
+                height="16"
+                rx="8"
+                fill={`url(#${patternId})`}
+                stroke={outerStroke}
+                strokeWidth="2"
+              />
+              <path
+                d="M86 142C90 106 132 106 142 142H86Z"
+                fill={`url(#${patternId})`}
+                stroke={outerStroke}
+                strokeWidth="2"
+              />
+            </g>
+            {/* Foreground Slide Sandal */}
+            <g transform="translate(0, 12)">
+              {/* Contoured Ergonomic Footbed */}
+              <path
+                d="M26 140C48 136 164 136 194 140C196 146 194 156 186 156H34C26 156 24 146 26 140Z"
+                fill={`url(#${patternId})`}
+                stroke={outerStroke}
+                strokeWidth="2.2"
+              />
+              {/* Wide Cushioned Midfoot Strap */}
+              <path
+                d="M80 142C86 98 136 98 148 142C126 138 102 138 80 142Z"
+                fill={`url(#${patternId})`}
+                stroke={outerStroke}
+                strokeWidth="2.2"
+                strokeLinejoin="round"
+              />
+              <path
+                d="M90 124C106 116 124 116 138 124"
+                stroke={seamStroke}
+                strokeWidth="2.2"
+                strokeLinecap="round"
+              />
+              {/* Outsole Tread Grooves */}
+              <line
+                x1="34"
+                y1="149"
+                x2="186"
+                y2="149"
+                stroke={seamStroke}
+                strokeWidth="1.4"
+                strokeDasharray="6 4"
+              />
+            </g>
+          </g>
+        </svg>
+      );
+    }
+
+    // 5B. CROCS KLASIK CLOG
+    if (lowerNama.includes("crocs") || lowerNama.includes("clog")) {
+      return (
+        <svg
+          viewBox="0 0 220 220"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+          className={className}
+          role="img"
+          aria-label={nama || "Ilustrasi Crocs Klasik"}
+        >
+          {renderPatternDefs()}
+          <g filter={`url(#${shadowId})`}>
+            <g transform="translate(0, 8)">
+              {/* Chunky Ventilated Clog Body */}
+              <path
+                d="M32 134C32 122 38 114 48 114H84C96 94 128 88 164 98C184 104 196 118 194 138C193 148 184 154 172 154H44C36 154 32 146 32 134Z"
+                fill={`url(#${patternId})`}
+                stroke={outerStroke}
+                strokeWidth="2.2"
+                strokeLinejoin="round"
+              />
+              {/* Pivoting Heel Strap + Rivet */}
+              <path
+                d="M32 128C22 126 22 112 36 112L86 118"
+                stroke={outerStroke}
+                strokeWidth="6"
+                strokeLinecap="round"
+              />
+              <path
+                d="M32 128C22 126 22 112 36 112L86 118"
+                stroke={warnaHex}
+                strokeWidth="3.5"
+                strokeLinecap="round"
+              />
+              <circle
+                cx="86"
+                cy="118"
+                r="5.5"
+                fill="#0F172A"
+                stroke="#CBD5E1"
+                strokeWidth="1.4"
+              />
+              {/* Signature Clog Ventilation Ports */}
+              {[
+                [124, 108],
+                [140, 106],
+                [156, 110],
+                [132, 120],
+                [148, 120],
+                [166, 122],
+              ].map(([vx, vy], idx) => (
+                <circle
+                  key={idx}
+                  cx={vx}
+                  cy={vy}
+                  r="4"
+                  fill={shadeFill}
+                  stroke={seamStroke}
+                  strokeWidth="1.3"
+                />
+              ))}
+              {/* Textured Midsole Ridge */}
+              <path
+                d="M36 142H188"
+                stroke={seamStroke}
+                strokeWidth="2"
+                strokeDasharray="5 3"
+              />
+            </g>
+          </g>
+        </svg>
+      );
+    }
+
     return (
       <svg
         viewBox="0 0 220 220"

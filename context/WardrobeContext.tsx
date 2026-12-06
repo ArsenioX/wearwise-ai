@@ -7,6 +7,9 @@ import React, {
   useCallback,
   useSyncExternalStore,
 } from "react";
+import { INITIAL_WARDROBE_ITEMS } from "@/data/mockCloset";
+
+export { INITIAL_WARDROBE_ITEMS };
 
 export type GarmentCategory =
   | "Atasan"
@@ -213,123 +216,10 @@ export function isItemWeatherCompatible(
   return false;
 }
 
-export const INITIAL_WARDROBE_ITEMS: GarmentItem[] = [
-  {
-    id: "item-1",
-    nama: "Kemeja Oxford Putih",
-    kategori: "Atasan",
-    warnaHex: "#FFFFFF",
-    warnaNama: "Putih",
-    motif: "Polos",
-    formalitas: 4,
-    cuaca: ["Cerah", "Mendung", "Hujan", "Ruangan Ber-AC"],
-    createdAt: "2026-01-01T08:00:00.000Z",
-  },
-  {
-    id: "item-2",
-    nama: "Kaos Oversized Hitam",
-    kategori: "Atasan",
-    warnaHex: "#1E293B",
-    warnaNama: "Hitam",
-    motif: "Polos",
-    formalitas: 1,
-    cuaca: ["Cerah", "Mendung"],
-    createdAt: "2026-01-02T08:00:00.000Z",
-  },
-  {
-    id: "item-3",
-    nama: "Jaket Bomber Navy",
-    kategori: "Outer",
-    warnaHex: "#1E3A8A",
-    warnaNama: "Navy",
-    motif: "Polos",
-    formalitas: 2,
-    cuaca: ["Mendung", "Hujan", "Ruangan Ber-AC"],
-    createdAt: "2026-01-03T08:00:00.000Z",
-  },
-  {
-    id: "item-4",
-    nama: "Blazer Kasual Abu-Abu",
-    kategori: "Outer",
-    warnaHex: "#64748B",
-    warnaNama: "Abu-Abu",
-    motif: "Polos",
-    formalitas: 5,
-    cuaca: ["Cerah", "Mendung", "Hujan", "Ruangan Ber-AC"],
-    createdAt: "2026-01-04T08:00:00.000Z",
-  },
-  {
-    id: "item-5",
-    nama: "Celana Chino Cream",
-    kategori: "Bawahan",
-    warnaHex: "#E7D8C9",
-    warnaNama: "Cream",
-    motif: "Polos",
-    formalitas: 3,
-    cuaca: ["Cerah", "Mendung", "Hujan", "Ruangan Ber-AC"],
-    createdAt: "2026-01-05T08:00:00.000Z",
-  },
-  {
-    id: "item-6",
-    nama: "Celana Jeans Dark Blue",
-    kategori: "Bawahan",
-    warnaHex: "#1D4ED8",
-    warnaNama: "Dark Blue",
-    motif: "Polos",
-    formalitas: 2,
-    cuaca: ["Cerah", "Mendung", "Hujan", "Ruangan Ber-AC"],
-    createdAt: "2026-01-06T08:00:00.000Z",
-  },
-  {
-    id: "item-7",
-    nama: "Celana Bahan Hitam",
-    kategori: "Bawahan",
-    warnaHex: "#0F172A",
-    warnaNama: "Hitam Pekat",
-    motif: "Polos",
-    formalitas: 5,
-    cuaca: ["Cerah", "Mendung", "Hujan", "Ruangan Ber-AC"],
-    createdAt: "2026-01-07T08:00:00.000Z",
-  },
-  {
-    id: "item-8",
-    nama: "Sneakers Putih Klasik",
-    kategori: "Alas Kaki",
-    warnaHex: "#F8FAFC",
-    warnaNama: "Putih Klasik",
-    motif: "Polos",
-    formalitas: 2,
-    cuaca: ["Cerah", "Mendung", "Hujan", "Ruangan Ber-AC"],
-    createdAt: "2026-01-08T08:00:00.000Z",
-  },
-  {
-    id: "item-9",
-    nama: "Hoodie Fleece Charcoal",
-    kategori: "Outer",
-    warnaHex: "#334155",
-    warnaNama: "Charcoal",
-    motif: "Polos",
-    formalitas: 1,
-    cuaca: ["Hujan", "Ruangan Ber-AC"],
-    createdAt: "2026-01-09T08:00:00.000Z",
-  },
-  {
-    id: "item-10",
-    nama: "Kacamata Hitam UV",
-    kategori: "Aksesoris",
-    warnaHex: "#0F172A",
-    warnaNama: "Hitam UV",
-    motif: "Polos",
-    formalitas: 2,
-    cuaca: ["Cerah"],
-    createdAt: "2026-01-10T08:00:00.000Z",
-  },
-];
-
-const NEW_V2_DEFAULT_ITEMS = INITIAL_WARDROBE_ITEMS.slice(8);
+const NEW_MIGRATION_DEFAULT_ITEMS = INITIAL_WARDROBE_ITEMS.slice(8);
 
 const STORAGE_KEY = "wearwise_wardrobe_v1";
-const MIGRATION_V2_KEY = "wearwise_wardrobe_migrated_v2";
+const MIGRATION_V3_KEY = "wearwise_wardrobe_migrated_v3";
 const WEATHER_STORAGE_KEY = "wearwise_weather_v1";
 const SYNC_EVENT = "wearwise-local-sync";
 
@@ -361,21 +251,21 @@ function getWardrobeSnapshot(): GarmentItem[] {
     if (raw === null) {
       const initialJson = JSON.stringify(INITIAL_WARDROBE_ITEMS);
       window.localStorage.setItem(STORAGE_KEY, initialJson);
-      window.localStorage.setItem(MIGRATION_V2_KEY, "true");
+      window.localStorage.setItem(MIGRATION_V3_KEY, "true");
       cachedRawWardrobe = initialJson;
       cachedWardrobeItems = INITIAL_WARDROBE_ITEMS;
       return cachedWardrobeItems;
     }
 
-    const migratedV2 = window.localStorage.getItem(MIGRATION_V2_KEY) === "true";
-    if (!migratedV2) {
+    const migratedV3 = window.localStorage.getItem(MIGRATION_V3_KEY) === "true";
+    if (!migratedV3) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
         const existingIds = new Set(parsed.map((item: GarmentItem) => item.id));
         const existingNames = new Set(
           parsed.map((item: GarmentItem) => item.nama?.toLowerCase())
         );
-        const missingDefaults = NEW_V2_DEFAULT_ITEMS.filter(
+        const missingDefaults = NEW_MIGRATION_DEFAULT_ITEMS.filter(
           (def) =>
             !existingIds.has(def.id) &&
             !existingNames.has(def.nama.toLowerCase())
@@ -386,7 +276,7 @@ function getWardrobeSnapshot(): GarmentItem[] {
             : parsed;
         const mergedJson = JSON.stringify(merged);
         window.localStorage.setItem(STORAGE_KEY, mergedJson);
-        window.localStorage.setItem(MIGRATION_V2_KEY, "true");
+        window.localStorage.setItem(MIGRATION_V3_KEY, "true");
         cachedRawWardrobe = mergedJson;
         cachedWardrobeItems = merged;
         return cachedWardrobeItems;
@@ -416,7 +306,7 @@ function writeWardrobeItems(nextItems: GarmentItem[]) {
     const serialized = JSON.stringify(nextItems);
     cachedRawWardrobe = serialized;
     window.localStorage.setItem(STORAGE_KEY, serialized);
-    window.localStorage.setItem(MIGRATION_V2_KEY, "true");
+    window.localStorage.setItem(MIGRATION_V3_KEY, "true");
   } catch {
     // Keep in-memory cache updated if storage quota is full
   }

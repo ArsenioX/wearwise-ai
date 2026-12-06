@@ -544,12 +544,12 @@ export default function DigitalWardrobeTab() {
                   type="button"
                   onClick={() => {
                     resetWardrobe();
-                    showToast("10 item awal berhasil dipulihkan.");
+                    showToast("16 item awal berhasil dipulihkan.");
                   }}
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-slate-700 text-sm font-semibold hover:bg-slate-100 cursor-pointer"
                 >
                   <RotateCcw className="w-4 h-4" />
-                  Pulihkan 10 Item Awal
+                  Pulihkan 16 Item Awal
                 </button>
               </>
             ) : (

@@ -1,11 +1,12 @@
 "use client";
 
-import React, { Component, useState, useMemo, useCallback } from "react";
+import React, { Component, useState, useMemo, useCallback, useRef } from "react";
 import dynamic from "next/dynamic";
 import {
   Box,
   LayoutGrid,
   Camera,
+  ImageUp,
   RotateCcw,
   Sun,
   Sparkles,
@@ -27,6 +28,16 @@ import type {
   StudioLightingMode,
 } from "@/components/Avatar3DScene";
 import type { ARMirrorStageProps } from "@/components/ARMirrorStage";
+import type {
+  FullBodyPhotoStageProps,
+  FullBodyPhotoSession,
+  CuratedLookVariation,
+  TryOnCompareViewMode,
+} from "@/components/FullBodyPhotoStage";
+import {
+  buildTryOnCacheKey,
+  validatePoseLandmarks,
+} from "@/utils/imagePreprocess";
 import {
   useWardrobe,
   FORMALITY_LABELS,
@@ -66,6 +77,23 @@ const ARMirrorStage = dynamic<ARMirrorStageProps>(
         </div>
         <p className="text-xs sm:text-sm font-semibold text-[#0F172A]">
           Menyiapkan Modul AR Mirror...
+        </p>
+      </div>
+    ),
+  }
+);
+
+const FullBodyPhotoStage = dynamic<FullBodyPhotoStageProps>(
+  () => import("@/components/FullBodyPhotoStage"),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-[460px] flex flex-col items-center justify-center gap-3 bg-[#F8FAFC] text-slate-600 p-6 text-center">
+        <div className="w-10 h-10 rounded-2xl bg-[#0F5132]/10 text-[#0F5132] flex items-center justify-center animate-pulse">
+          <ImageUp className="w-5 h-5" />
+        </div>
+        <p className="text-xs sm:text-sm font-semibold text-[#0F172A]">
+          Menyiapkan Studio Foto Full-Body...
         </p>
       </div>
     ),
@@ -139,7 +167,7 @@ export default function Studio3DTab() {
     setActiveTab,
   } = useWardrobe();
 
-  const [viewMode, setViewMode] = useState<"3d" | "2d" | "ar">("3d");
+  const [viewMode, setViewMode] = useState<"3d" | "2d" | "ar" | "photo">("3d");
   const [arComboCursor, setArComboCursor] = useState<number>(0);
   const [tbCm, setTbCm] = useState<number>(168);
   const [bbKg, setBbKg] = useState<number>(65);
@@ -179,12 +207,167 @@ export default function Studio3DTab() {
     [overrideState, baseKey]
   );
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
     setTimeout(() => {
       setToastMsg((prev) => (prev === msg ? null : prev));
     }, 3000);
-  };
+  }, []);
+
+  // Persistent Full-Body Photo session & client-side Gemini Virtual Try-On cache keyed by `photo + lookId`
+  const [photoSession, setPhotoSession] = useState<FullBodyPhotoSession | null>(
+    null
+  );
+  const [geminiTryOnCache, setGeminiTryOnCache] = useState<
+    Record<string, string>
+  >({});
+  const [cardCompareModes, setCardCompareModes] = useState<
+    Record<string, TryOnCompareViewMode>
+  >({});
+  const [loadingTryOnMap, setLoadingTryOnMap] = useState<
+    Record<string, boolean>
+  >({});
+  const [tryOnErrorMap, setTryOnErrorMap] = useState<Record<string, string>>(
+    {}
+  );
+  const inFlightTryOnKeysRef = useRef<Set<string>>(new Set());
+
+  const handleChangeCardCompareMode = useCallback(
+    (cacheKey: string, mode: TryOnCompareViewMode) => {
+      setCardCompareModes((prev) => ({
+        ...prev,
+        [cacheKey]: mode,
+      }));
+    },
+    []
+  );
+
+  const handleRenderGeminiLook = useCallback(
+    async (look: CuratedLookVariation) => {
+      if (!photoSession) {
+        showToast("Silakan unggah foto full-body terlebih dahulu.");
+        return;
+      }
+
+      const cacheKey = buildTryOnCacheKey(
+        photoSession.preprocessed.photoKey,
+        look.id
+      );
+
+      // Client Cache hit: switch immediately to cached AI image without re-calling API
+      if (geminiTryOnCache[cacheKey]) {
+        setCardCompareModes((prev) => ({ ...prev, [cacheKey]: "ai" }));
+        setTryOnErrorMap((prev) => {
+          if (!prev[cacheKey]) return prev;
+          const next = { ...prev };
+          delete next[cacheKey];
+          return next;
+        });
+        return;
+      }
+
+      // Duplicate in-flight guard
+      if (inFlightTryOnKeysRef.current.has(cacheKey)) {
+        return;
+      }
+
+      // Pose Validation before calling Gemini API
+      const poseCheck = validatePoseLandmarks(photoSession.rawPoseLandmarks);
+      if (!poseCheck.isValid) {
+        const warningText =
+          poseCheck.warningMessage ??
+          "Pose tubuh manusia tidak terdeteksi pada foto ini. Unggah foto seseorang berdiri menghadap depan dengan jelas.";
+        setTryOnErrorMap((prev) => ({
+          ...prev,
+          [cacheKey]: warningText,
+        }));
+        showToast("Pose manusia belum terdeteksi — silakan unggah foto tubuh berdiri yang jelas.");
+        return;
+      }
+
+      const wornItems = [
+        look.atasan,
+        look.bawahan,
+        look.outer,
+        look.alasKaki,
+        look.aksesoris,
+      ].filter((g): g is GarmentItem => Boolean(g));
+
+      const formattedPayloadItems = wornItems.map((item) => ({
+        category: item.kategori,
+        name: item.nama,
+        color: getColorNameFromHex(item.warnaHex, item.warnaNama),
+        hex: item.warnaHex,
+        pattern: item.motif,
+      }));
+
+      inFlightTryOnKeysRef.current.add(cacheKey);
+      setLoadingTryOnMap((prev) => ({ ...prev, [cacheKey]: true }));
+      setTryOnErrorMap((prev) => {
+        if (!prev[cacheKey]) return prev;
+        const next = { ...prev };
+        delete next[cacheKey];
+        return next;
+      });
+
+      try {
+        const response = await fetch("/api/gemini-tryon", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            imageBase64: photoSession.preprocessed.imageBase64,
+            mimeType: photoSession.preprocessed.mimeType,
+            items: formattedPayloadItems,
+            bodyProfile: {
+              tb: bodyProfile.tbCm,
+              bb: bodyProfile.bbKg,
+              recommendedSize: bodyProfile.size,
+            },
+          }),
+        });
+
+        const data = (await response.json().catch(() => ({}))) as {
+          generatedImageUrl?: string;
+          error?: string;
+        };
+
+        if (!response.ok || !data.generatedImageUrl) {
+          throw new Error(
+            data.error ||
+              "Gagal menghasilkan foto realistis AI. Silakan coba kembali."
+          );
+        }
+
+        const generatedUrl = data.generatedImageUrl;
+        setGeminiTryOnCache((prev) => ({
+          ...prev,
+          [cacheKey]: generatedUrl,
+        }));
+        setCardCompareModes((prev) => ({
+          ...prev,
+          [cacheKey]: "ai",
+        }));
+        showToast(
+          `Foto Realistis AI untuk Look #${look.peringkat} berhasil dibuat!`
+        );
+      } catch (err) {
+        const errMsg =
+          err instanceof Error
+            ? err.message
+            : "Terjadi kendala saat menghubungi Gemini AI.";
+        setTryOnErrorMap((prev) => ({
+          ...prev,
+          [cacheKey]: errMsg,
+        }));
+      } finally {
+        inFlightTryOnKeysRef.current.delete(cacheKey);
+        setLoadingTryOnMap((prev) => ({ ...prev, [cacheKey]: false }));
+      }
+    },
+    [photoSession, geminiTryOnCache, bodyProfile, showToast]
+  );
 
   // Compute default #1 combination from wardrobe when user hasn't picked from AI Stylist yet
   const defaultBaseSlots = useMemo(() => {
@@ -371,6 +554,18 @@ export default function Studio3DTab() {
     });
   }, [arOutfitDeck, baseKey]);
 
+  const handleApplyFullBodyLook = useCallback(
+    (lookSlots: Partial<Record<GarmentCategory, string | null>>) => {
+      setOverrideState({
+        key: baseKey,
+        map: { ...lookSlots },
+      });
+      setToastMsg("Look terpilih diterapkan ke slot Studio!");
+      setTimeout(() => setToastMsg(null), 3000);
+    },
+    [baseKey]
+  );
+
   const handleSwapSlot = (
     kategori: GarmentCategory,
     itemId: string | null
@@ -527,6 +722,18 @@ export default function Studio3DTab() {
                 <Camera className="w-3.5 h-3.5" />
                 <span>AR Mirror (Kamera)</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("photo")}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  viewMode === "photo"
+                    ? "bg-[#0F5132] text-white shadow-2xs"
+                    : "text-slate-600 hover:text-[#0F172A]"
+                }`}
+              >
+                <ImageUp className="w-3.5 h-3.5" />
+                <span>Unggah Foto Full-Body</span>
+              </button>
             </div>
 
             {/* Mode-Specific Right Controls */}
@@ -594,6 +801,11 @@ export default function Studio3DTab() {
                 <SkipForward className="w-3.5 h-3.5" />
                 <span>Ganti Outfit Berikutnya</span>
               </button>
+            ) : viewMode === "photo" ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#ECFDF5] border border-[#10B981]/30 text-[11px] font-bold text-[#0F5132]">
+                <Sparkles className="w-3.5 h-3.5 text-[#10B981]" />
+                MediaPipe 5-Look + Gemini AI
+              </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#ECFDF5] border border-[#10B981]/30 text-[11px] font-bold text-[#0F5132]">
                 <ShieldCheck className="w-3.5 h-3.5 text-[#10B981]" />
@@ -708,6 +920,7 @@ export default function Studio3DTab() {
               atasan={activeSlots.Atasan}
               outer={activeSlots.Outer}
               bawahan={activeSlots.Bawahan}
+              alasKaki={activeSlots["Alas Kaki"]}
               aksesoris={activeSlots.Aksesoris}
               tbCm={tbCm}
               bbKg={bbKg}
@@ -733,6 +946,24 @@ export default function Studio3DTab() {
               onCycleNextOutfit={handleCycleNextOutfit}
               onFallback3D={() => setViewMode("3d")}
               onFallback2D={() => setViewMode("2d")}
+            />
+          ) : viewMode === "photo" ? (
+            <FullBodyPhotoStage
+              items={items}
+              cuacaAktif={cuacaAktif}
+              tbCm={tbCm}
+              bbKg={bbKg}
+              recommendedSize={bodyProfile.size}
+              onUpdateBodyProfile={handleUpdateBodyProfile}
+              onApplyLook={handleApplyFullBodyLook}
+              photoSession={photoSession}
+              onPhotoSessionChange={setPhotoSession}
+              geminiTryOnCache={geminiTryOnCache}
+              cardCompareModes={cardCompareModes}
+              onChangeCardCompareMode={handleChangeCardCompareMode}
+              loadingTryOnMap={loadingTryOnMap}
+              tryOnErrorMap={tryOnErrorMap}
+              onRenderGeminiLook={handleRenderGeminiLook}
             />
           ) : (
             /* FALLBACK WAJIB: MODE KOLASE 2D (TRACEABLE GARMENT CARDS) */
