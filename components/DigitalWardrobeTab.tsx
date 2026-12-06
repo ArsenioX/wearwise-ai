@@ -15,7 +15,6 @@ import {
   Sparkles,
   RotateCcw,
 } from "lucide-react";
-import GarmentIllustration from "@/components/GarmentIllustration";
 import GarmentModal from "@/components/GarmentModal";
 import { WeatherIcon } from "@/components/AppHeader";
 import {
@@ -29,6 +28,143 @@ import {
 } from "@/context/WardrobeContext";
 
 type FilterCategory = "Semua" | GarmentCategory;
+
+type GarmentItemWithOptionalImage = GarmentItem & {
+  imageUrl?: string;
+};
+
+const FALLBACK_STUDIO_PHOTO = "/garments/garment-1%20(1).jpg";
+
+export function resolveWardrobeItemPhoto(
+  item: GarmentItemWithOptionalImage
+): string {
+  const uploadedUrl =
+    (item.fotoUrl && item.gunakanFotoAsli !== false
+      ? item.fotoUrl.trim()
+      : "") ||
+    (typeof item.imageUrl === "string" ? item.imageUrl.trim() : "");
+
+  if (uploadedUrl) {
+    return uploadedUrl;
+  }
+
+  const nama = (item.nama || "").trim().toLowerCase();
+  const kategori = (item.kategori || "").trim().toLowerCase();
+  const warna = `${item.warnaNama || ""} ${item.warnaHex || ""}`.toLowerCase();
+
+  // Exact / named mappings for the 16 wardrobe items
+  if (nama.includes("kemeja oxford putih") || nama.includes("oxford")) {
+    return "/garments/garment-1%20(4).jpg";
+  }
+
+  if (
+    nama.includes("kaos oversized hitam") ||
+    (nama.includes("kaos") &&
+      (nama.includes("oversized") ||
+        nama.includes("hitam") ||
+        warna.includes("hitam")))
+  ) {
+    return "/garments/garment-1%20(10).jpg";
+  }
+
+  if (
+    nama.includes("jaket bomber") ||
+    nama.includes("hoodie fleece") ||
+    nama.includes("blazer kasual") ||
+    nama.includes("bomber") ||
+    nama.includes("hoodie") ||
+    nama.includes("blazer")
+  ) {
+    return "/garments/garment-1%20(1).jpg";
+  }
+
+  if (nama.includes("celana chino") || nama.includes("chino")) {
+    return "/garments/garment-1%20(2).jpg";
+  }
+
+  if (
+    nama.includes("celana jeans dark blue") ||
+    (nama.includes("jeans") &&
+      (nama.includes("dark") ||
+        nama.includes("blue") ||
+        nama.includes("biru") ||
+        warna.includes("blue") ||
+        warna.includes("biru")))
+  ) {
+    return "/garments/garment-1%20(5).jpg";
+  }
+
+  if (
+    nama.includes("celana bahan hitam") ||
+    nama.includes("celana bahan") ||
+    (nama.includes("celana") &&
+      (nama.includes("hitam") || warna.includes("hitam")))
+  ) {
+    return "/garments/garment-1%20(15).jpg";
+  }
+
+  if (nama.includes("sneakers putih klasik") || nama.includes("sneaker")) {
+    return "/garments/garment-1%20(6).jpg";
+  }
+
+  if (
+    nama.includes("sandal slide") ||
+    nama.includes("crocs") ||
+    nama.includes("sandal") ||
+    nama.includes("slide")
+  ) {
+    return "/garments/garment-1%20(3).jpg";
+  }
+
+  // Category-based fallbacks for newly added items without custom photo
+  if (kategori === "aksesoris") {
+    return FALLBACK_STUDIO_PHOTO;
+  }
+
+  if (kategori === "outer") {
+    return "/garments/garment-1%20(1).jpg";
+  }
+
+  if (kategori === "atasan") {
+    if (nama.includes("kemeja") || nama.includes("flanel")) {
+      return "/garments/garment-1%20(4).jpg";
+    }
+    if (nama.includes("hitam") || warna.includes("hitam")) {
+      return "/garments/garment-1%20(10).jpg";
+    }
+  }
+
+  if (kategori === "bawahan") {
+    if (nama.includes("hitam") || warna.includes("hitam")) {
+      return "/garments/garment-1%20(15).jpg";
+    }
+    if (nama.includes("jeans") || nama.includes("denim")) {
+      return "/garments/garment-1%20(5).jpg";
+    }
+    if (
+      nama.includes("cream") ||
+      warna.includes("cream") ||
+      nama.includes("chino")
+    ) {
+      return "/garments/garment-1%20(2).jpg";
+    }
+  }
+
+  if (kategori === "alas kaki") {
+    if (
+      nama.includes("sandal") ||
+      nama.includes("slide") ||
+      nama.includes("crocs")
+    ) {
+      return "/garments/garment-1%20(3).jpg";
+    }
+    if (nama.includes("sepatu") || nama.includes("sneaker")) {
+      return "/garments/garment-1%20(6).jpg";
+    }
+  }
+
+  return FALLBACK_STUDIO_PHOTO;
+}
 
 const FILTER_TABS: FilterCategory[] = [
   "Semua",
@@ -525,7 +661,7 @@ export default function DigitalWardrobeTab() {
             </h2>
             <p className="text-sm text-slate-500">
               {items.length === 0
-                ? "Tambahkan pakaian pertama Anda dengan AI Vision atau pulihkan 10 koleksi awal."
+                ? "Tambahkan pakaian pertama Anda dengan AI Vision atau pulihkan 16 koleksi awal."
                 : "Coba ubah filter kategori, matikan filter cuaca, atau gunakan kata kunci pencarian lain."}
             </p>
           </div>
@@ -579,6 +715,7 @@ export default function DigitalWardrobeTab() {
               item.warnaHex,
               item.warnaNama
             );
+            const photoSrc = resolveWardrobeItemPhoto(item);
 
             return (
               <article
@@ -586,49 +723,47 @@ export default function DigitalWardrobeTab() {
                 className="group h-full flex flex-col bg-[#FFFFFF] rounded-2xl border border-[#E2E8F0] hover:border-[#10B981]/60 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:shadow-md transition-all overflow-hidden"
               >
                 {/* Garment Studio Canvas */}
-                <div className="relative h-52 shrink-0 bg-[#F8FAFC] border-b border-[#E2E8F0] p-5 flex items-center justify-center overflow-hidden">
+                <div className="relative h-52 shrink-0 bg-white border-b border-[#E2E8F0] p-4 flex items-center justify-center overflow-hidden">
                   {/* Category Pill Top-Left */}
-                  <span className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-white/90 backdrop-blur-xs border border-[#E2E8F0] text-[11px] font-bold text-slate-700">
+                  <span className="z-10 absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-white/95 backdrop-blur-xs border border-[#E2E8F0] text-[11px] font-bold text-slate-700 shadow-2xs">
                     {item.kategori}
                   </span>
 
                   {/* Formality Badge Top-Right */}
                   <span
-                    className={`absolute top-3 right-3 px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
+                    className={`z-10 absolute top-3 right-3 px-2.5 py-1 rounded-lg text-[11px] font-bold border shadow-2xs ${
                       item.formalitas >= 4
                         ? "bg-[#F59E0B]/15 text-amber-900 border-[#F59E0B]/35"
-                        : "bg-white/90 text-[#0F5132] border-[#E2E8F0]"
+                        : "bg-white/95 text-[#0F5132] border-[#E2E8F0]"
                     }`}
                   >
                     Formalitas {item.formalitas}/5
                   </span>
 
-                  {/* SVG Illustration or Uploaded Photo */}
-                  <div className="w-36 h-36 group-hover:scale-105 transition-transform duration-300 flex items-center justify-center">
-                    {item.fotoUrl && item.gunakanFotoAsli ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={item.fotoUrl}
-                        alt={item.nama}
-                        className="max-w-full max-h-full object-contain rounded-xl"
-                      />
-                    ) : (
-                      <GarmentIllustration
-                        kategori={item.kategori}
-                        warnaHex={item.warnaHex}
-                        motif={item.motif}
-                        nama={item.nama}
-                      />
-                    )}
+                  {/* Real Studio Product Photo or Custom Uploaded Photo */}
+                  <div className="w-full h-full bg-white flex items-center justify-center overflow-hidden">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={photoSrc}
+                      alt={item.nama}
+                      loading="lazy"
+                      onError={(e) => {
+                        const target = e.currentTarget;
+                        if (!target.src.endsWith(FALLBACK_STUDIO_PHOTO)) {
+                          target.src = FALLBACK_STUDIO_PHOTO;
+                        }
+                      }}
+                      className="w-full h-full max-h-40 object-contain bg-white group-hover:scale-105 transition-transform duration-300"
+                    />
                   </div>
 
                   {/* Dynamic Weather Compatibility Badge Bottom-Left */}
                   {isWeatherCompatible ? (
-                    <span className="absolute bottom-2.5 left-3 max-w-[calc(100%-1.5rem)] truncate inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#ECFDF5] border border-[#10B981]/35 text-[#0F5132] text-[10px] font-semibold">
+                    <span className="z-10 absolute bottom-2.5 left-3 max-w-[calc(100%-1.5rem)] truncate inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#ECFDF5] border border-[#10B981]/35 text-[#0F5132] text-[10px] font-semibold">
                       • Cocok {cuacaAktif}
                     </span>
                   ) : (
-                    <span className="absolute bottom-2.5 left-3 max-w-[calc(100%-1.5rem)] truncate inline-flex items-center px-2.5 py-0.5 rounded-full bg-amber-50/95 border border-[#F59E0B]/35 text-amber-800 text-[10px] font-semibold">
+                    <span className="z-10 absolute bottom-2.5 left-3 max-w-[calc(100%-1.5rem)] truncate inline-flex items-center px-2.5 py-0.5 rounded-full bg-amber-50/95 border border-[#F59E0B]/35 text-amber-800 text-[10px] font-semibold">
                       • Kurang Pas ({cuacaAktif})
                     </span>
                   )}
